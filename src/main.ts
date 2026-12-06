@@ -31,6 +31,7 @@ import { connectNostr, fetchGlobalBoard, getIdentity, renameGuest, restoreIdenti
 import { pendingPersonalScores } from './score-recovery.js';
 import { MODES, loadModeIndex, saveModeIndex } from './difficulty.js';
 import { approach, clamp } from './util.js';
+import { MobileRenderPacer } from './mobile-render-pacer.js';
 import { isSteeringCode, KeyboardDriveState } from './keyboard-drive.js';
 import { createFlick, updateFlick, resetFlick } from './flick.js';
 import { DRIFT_HINT, createBendHold, driftHintText, loadDriftTaught, resetBendHold, saveDriftTaught, shouldShowDriftHint, tickBendHold } from './drifthint.js';
@@ -3583,19 +3584,13 @@ function renderMuteBadge(): void {
 // quanta regardless of the display (a 30 Hz phone, a 60 Hz laptop, a 144 Hz
 // monitor), so the bike handles and crashes IDENTICALLY everywhere — variable
 // per-frame dt was a quiet source of device-dependent collision behaviour.
-// Rendering still happens once per display frame; sub-step remainders carry
-// over in the accumulator. 1/240 keeps at least one sim step landing per frame
-// on every common refresh rate, so motion never visibly hitches.
+// Sub-step remainders carry over in the accumulator. 1/240 keeps at least
+// one sim step landing per frame on every common refresh rate.
 const SIM_DT = 1 / 240;
 const MAX_FRAME = 0.05; // clamp big pauses (tab switch) rather than fast-forward
 let last = performance.now();
 let simAccum = 0;
-// Phones cap at ~60 rendered fps: a 90/120Hz panel runs rAF at panel rate, and
-// painting the whole scene twice as often is pure heat — thermal throttle is a
-// big part of "it gets laggy after a few minutes" on mobile. The sim still
-// steps every rAF, so input latency and physics are untouched; only the paint
-// is skipped. 12ms cleanly separates 120/90Hz ticks (~8-11ms) from 60Hz (~16).
-let lastRenderAt = -1e9;
+const mobileRenderPacer = isTouch ? new MobileRenderPacer() : undefined;
 function frame(now: number): void {
   const rawMs = now - last;
   const elapsed = clamp(rawMs / 1000, 0, MAX_FRAME);
@@ -3611,8 +3606,7 @@ function frame(now: number): void {
     }
     syncDomState();
     if (now >= recoveryRefreshAt) { recoveryRefreshAt = now + 500; refreshRecoveryControls(); }
-    if (!isTouch || now - lastRenderAt >= 12) {
-      lastRenderAt = now;
+    if (!mobileRenderPacer || mobileRenderPacer.shouldPaint(now, rawMs)) {
       resize();
       render();
     }
