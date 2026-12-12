@@ -38,6 +38,8 @@ jobs:
           if-no-files-found: error
       - name: Install QR browser
         run: npx playwright install --with-deps chromium
+      - name: Check returning and offline players in Chromium
+        run: node tools/return-visit-smoke.mjs
       - name: Decode actual SDK QR dialogs at mobile and desktop sizes
         run: npm run test:qr
       - name: Archive QR browser proof

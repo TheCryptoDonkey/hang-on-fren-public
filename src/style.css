@@ -520,6 +520,7 @@ body.donate-open #support-btn { display: none; }
 .race-panel > * { flex-shrink:0; }
 #lobby .race-panel { width:min(46vw,34em); margin-top:3vh; max-height:85vh; }
 .panel-heading { display:flex; align-items:center; justify-content:space-between; color:var(--mint); }
+#game-update { background:var(--mint); color:var(--navy); min-height:36px; padding:.4em; }
 #race-index { color:#a9c9da; }
 .tour-row { display:grid; grid-template-columns:var(--key) 1fr var(--key); align-items:center; gap:5px; }
 .tour-row button, #close-pit { background:#b7edff14; height:var(--key); color:var(--yellow); }

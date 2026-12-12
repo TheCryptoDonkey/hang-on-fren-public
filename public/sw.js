@@ -1,8 +1,7 @@
 // Offline + fast repeat visits. Strategy per request class:
 //
-//   • navigations + version.json  → NETWORK-FIRST. Players always land on the
-//     freshest index.html (and thus the newest hashed bundle) and the deploy
-//     stamp is never served stale. Cache is the offline fallback.
+//   • navigations → NETWORK-FIRST. Retry a broken connection before opening
+//     the last playable document. Only a live version.json can offer an update.
 //   • hashed build assets (/assets/*)  → CACHE-FIRST. Vite content-hashes these,
 //     so a given URL is immutable; a new deploy ships new filenames that miss
 //     the cache and fetch fresh. Code freshness is fully preserved.
@@ -28,7 +27,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches
       .keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith('hang-on-fren-') && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -42,7 +41,21 @@ function cacheable(req, res) {
 function put(req, res) {
   if (!cacheable(req, res)) return;
   const copy = res.clone();
-  caches.open(CACHE).then(cache => cache.put(req, copy)).catch(() => undefined);
+  return caches.open(CACHE).then(cache => cache.put(req, copy)).catch(() => undefined);
+}
+
+// A single failed navigation used to open a months-old menu silently even
+// when the next request worked. Bypass the HTTP cache on both attempts.
+async function navigate(event) {
+  const req = event.request;
+  const fresh = () => fetch(req, {cache: 'no-store'});
+  try {
+    const res = await fresh().catch(fresh);
+    event.waitUntil(put(req, res));
+    return res;
+  } catch {
+    return (await caches.match(req, {cacheName: CACHE})) || Response.error();
+  }
 }
 
 async function networkFirst(req) {
@@ -243,8 +256,10 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET' || !req.url.startsWith(self.location.origin)) return;
   const url = new URL(req.url);
 
-  if (req.mode === 'navigate' || isVersion(url)) {
-    event.respondWith(networkFirst(req));
+  if (isVersion(url)) {
+    event.respondWith(fetch(req, {cache: 'no-store'}));
+  } else if (req.mode === 'navigate') {
+    event.respondWith(navigate(event));
   } else if (isHashedAsset(url)) {
     event.respondWith(cacheFirst(req));
   } else if (isMedia(url) && req.headers.has('range')) {
