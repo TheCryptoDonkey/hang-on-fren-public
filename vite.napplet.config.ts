@@ -40,6 +40,7 @@ if (!['stereo', 'none'].includes(MUSIC)) {
 
 // Module path in the web build -> its napplet replacement.
 const SWAPS = new Map<string, string>([
+  [join(SRC, 'music.ts'), join(SRC, 'napplet/music.ts')],
   [join(SRC, 'kv.ts'), join(SRC, 'napplet/kv.ts')],
   [join(SRC, 'asset-url.ts'), join(SRC, 'napplet/asset-url.ts')],
   [join(SRC, 'nostr.ts'), join(SRC, 'napplet/nostr.ts')],

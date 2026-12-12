@@ -26,17 +26,19 @@ try {
   await page.addInitScript(() => {
     const original = URL.createObjectURL;
     window.packedImages = new Set();
-    window.musicReady = false;
+    window.musicStarts = [];
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function(...args) {
+      const result = start.apply(this, args);
+      if (this.loop && this.buffer?.duration > 15) window.musicStarts.push(this.buffer.duration);
+      return result;
+    };
     URL.createObjectURL = blob => {
       const src = original.call(URL,blob);
       if (blob.type === 'image/webp') {
         const img = new Image();
         img.src = src;
         img.decode().then(() => window.packedImages.add(blob.size));
-      }
-      if (blob.type === 'audio/mp4') {
-        const track = new Audio(src);
-        track.oncanplay = () => { window.musicReady = true; };
       }
       return src;
     };
@@ -54,8 +56,13 @@ try {
   await phase('title');
   for (const tour of ['grand','stone','world','daily']) {
     await game.locator('[data-race="'+tour+'"]').click();
+    const starts = await frame.evaluate(() => window.musicStarts.length);
     await game.locator('#ride').click();
     await phase('playing');
+    if (tour === 'stone' || tour === 'grand') {
+      await frame.waitForFunction(n => window.musicStarts.length > n, starts);
+      console.log(tour,'Web Audio loop started', await frame.evaluate(() => window.musicStarts.at(-1)));
+    }
     await page.keyboard.down('ArrowLeft');
     await page.waitForTimeout(320);
     await page.keyboard.up('ArrowLeft');
@@ -69,9 +76,9 @@ try {
     await phase('title');
     console.log(tour,'ride, steering, brake, pause, resume and exit');
   }
-  await frame.waitForFunction(() => window.musicReady);
+  await frame.waitForFunction(() => new Set(window.musicStarts).size >= 3);
   assert.deepEqual(errors,[]);
-  console.log('soyLI local play passed including idle demo, wake and music decode');
+  console.log('soyLI local play passed including idle demo, wake and music playback');
 } finally {
   if (errors.length) console.error(errors);
   await browser.close();

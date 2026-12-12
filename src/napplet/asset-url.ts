@@ -1,13 +1,10 @@
 // Napplet replacement for ../asset-url.ts. A napplet ships as one HTML
 // file in an opaque-origin sandbox. The shell fetches individual music
 // beds via Blossom (NAP-RESOURCE). All artwork and effects are local.
-//
-// Blob URLs belong to the napplet's own origin, so Web Audio can route the
-// <audio> elements without tainting the graph.
 import manifest from 'virtual:hof-napplet-assets';
 
 interface ShellResource {
-  bytes(url: string): Promise<Blob>;
+  bytes(url: string): Promise<Blob | Uint8Array | ArrayBuffer>;
 }
 
 const PACK_MAGIC = 'HOFP';
@@ -22,7 +19,7 @@ function shellResource(): ShellResource | null {
   return typeof napplet?.resource?.bytes === 'function' ? napplet.resource : null;
 }
 
-function fetchByHash(sha256: string): Promise<Blob> {
+function fetchByHash(sha256: string): Promise<Blob | Uint8Array | ArrayBuffer> {
   const resource = shellResource();
   if (!resource) return Promise.reject(new Error('resource domain unavailable'));
   return resource.bytes(`blossom:sha256:${sha256}`);
@@ -60,7 +57,7 @@ export function loadPack(): void {
 }
 
 /** A blob: URL for a packed asset, a placeholder for an external music bed
- *  (createAudio resolves it), or '' when the asset is not available. */
+ *  (loadAssetBytes resolves it), or '' when the asset is not available. */
 export function assetUrl(path: string): string {
   const key = path.replace(/^\/+/, '');
   const known = urls.get(key);
@@ -73,33 +70,15 @@ export function assetUrl(path: string): string {
   return '';
 }
 
-export function loadAssetBytes(url: string): Promise<ArrayBuffer> {
+export async function loadAssetBytes(url: string): Promise<ArrayBuffer> {
+  if (url.startsWith(EXTERNAL_PREFIX)) {
+    const entry = manifest.external[url.slice(EXTERNAL_PREFIX.length)];
+    const data = await fetchByHash(entry.sha256);
+    if (data instanceof ArrayBuffer) return data;
+    if (data instanceof Uint8Array) return new Uint8Array(data).buffer;
+    return data.arrayBuffer();
+  }
   const blob = blobs.get(url);
-  return blob ? blob.arrayBuffer() : Promise.reject(new Error('asset not available'));
-}
-
-export function createAudio(url: string): HTMLAudioElement {
-  if (!url.startsWith(EXTERNAL_PREFIX)) return new Audio(url);
-  const el = new Audio();
-  const entry = manifest.external[url.slice(EXTERNAL_PREFIX.length)];
-  // play() can arrive before the bytes do; remember it and start once loaded.
-  let wantsPlay = false;
-  const play = el.play.bind(el);
-  const pause = el.pause.bind(el);
-  el.play = () => {
-    if (el.src) return play();
-    wantsPlay = true;
-    return Promise.resolve();
-  };
-  el.pause = () => {
-    wantsPlay = false;
-    pause();
-  };
-  fetchByHash(entry.sha256)
-    .then(blob => {
-      el.src = URL.createObjectURL(new Blob([blob], { type: entry.mime }));
-      if (wantsPlay) void play().catch(() => undefined);
-    })
-    .catch(error => console.warn('[napplet] music unavailable:', error));
-  return el;
+  if (!blob) throw new Error('asset not available');
+  return blob.arrayBuffer();
 }

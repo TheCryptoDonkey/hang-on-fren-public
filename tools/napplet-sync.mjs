@@ -15,6 +15,7 @@
 // `soyli checkpoint` and `soyli publish` in the project.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { brotliCompressSync } from 'node:zlib';
 import { copyFileSync, existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -51,7 +52,11 @@ if (template) {
   const files = JSON.parse(pack.subarray(8,8+pack.readUInt32LE(4)).toString());
   const art = {revision, sha256:createHash('sha256').update(pack).digest('hex'), files};
   writeFileSync(join(project,'art.json'),JSON.stringify(art)+'\n');
-  writeFileSync(join(project,'index.html'),source);
+  // The public history quota counts every distinct template at its full
+  // byte length, even when the publisher's Git pack uses deltas.
+  const packedTemplate = join(project, 'game.html.br');
+  if (existsSync(packedTemplate)) writeFileSync(packedTemplate, brotliCompressSync(source));
+  else writeFileSync(join(project, 'index.html'),source);
 } else copyFileSync(BUILD_HTML, join(project,'index.html'));
 writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 
