@@ -137,8 +137,23 @@ to build music or set `HOF_NAPPLET_MUSIC=none`.
 Keep a dedicated `soyli new` project at `../hang-on-fren-napplet` or set
 `HOF_NAPPLET_PROJECT`. soyLI publishes the entire project Git tree.
 `npm run napplet:release` builds, copies the files there and runs `soyli check`.
-In that project, use `soyli dev` to test. When ready to publish, run
-`soyli checkpoint "…"` and `soyli publish`. Preserve the project's
+For the existing Hang On, Fren listing, run the following from this game
+repository. The commit belongs to the separate napplet project.
+
+```sh
+HOF_NAPPLET_BASE=86054b2e53bb49e347ebcbeb2443bf996281fd6f npm run napplet:release
+```
+
+This reuses the published soundtrack and art pack to stay within the
+40 MiB public Git history limit. The build checks each hash, loads only
+byte-identical assets from the original art pack, and embeds updated
+scenery and selected rider sheets in the HTML. Omit the base for a new
+project or when evaluating fresh audio masters. A new checkpoint adds
+the full size of any new blobs to the history budget, even if it replaces
+previous files. Check that budget before planning further releases.
+
+In the napplet project, use `soyli dev` to test. When ready to publish, run
+`soyli checkpoint "…"`, `soyli publish --dry-run` and `soyli publish`. Preserve the project's
 `napplet.json` because its `identifier` selects the listing.
 
 With the default soundtrack and `soyli dev` running, pass its local preview

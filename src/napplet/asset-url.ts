@@ -42,23 +42,33 @@ function addAsset(path: string, blob: Blob): void {
 /** Fetch both packs in parallel. Never rejects: without it the game runs
  *  on its code-drawn sprite fallbacks and stays quiet. */
 export async function loadPack(): Promise<void> {
-  await Promise.all(manifest.packs.map(pack => unpack(pack.sha256)));
+  const pending = manifest.packs.map(async pack => {
+    try {
+      const bytes = new Uint8Array(await (await fetchByHash(pack.sha256)).arrayBuffer());
+      unpack(bytes,pack.paths);
+    } catch (error) {
+      console.warn('[napplet] asset pack unavailable:', error);
+    }
+  });
+  if (manifest.embedded) {
+    const binary = atob(manifest.embedded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    unpack(bytes);
+  }
+  await Promise.all(pending);
 }
 
-async function unpack(hash: string): Promise<void> {
-  try {
-    const bytes = new Uint8Array(await (await fetchByHash(hash)).arrayBuffer());
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (new TextDecoder().decode(bytes.subarray(0, 4)) !== PACK_MAGIC) throw new Error('not an asset pack');
-    const indexLength = view.getUint32(4, true);
-    const index = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + indexLength))) as
-      Array<{ path: string; mime: string; offset: number; length: number }>;
-    const base = 8 + indexLength;
-    for (const entry of index) {
-      addAsset(entry.path, new Blob([bytes.subarray(base + entry.offset, base + entry.offset + entry.length)], { type: entry.mime }));
-    }
-  } catch (error) {
-    console.warn('[napplet] asset pack unavailable:', error);
+function unpack(bytes: Uint8Array<ArrayBuffer>, paths?: string[]): void {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (new TextDecoder().decode(bytes.subarray(0, 4)) !== PACK_MAGIC) throw new Error('not an asset pack');
+  const indexLength = view.getUint32(4, true);
+  const index = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + indexLength))) as
+    Array<{ path: string; mime: string; offset: number; length: number }>;
+  const base = 8 + indexLength;
+  for (const entry of index) {
+    if (paths && !paths.includes(entry.path)) continue;
+    addAsset(entry.path, new Blob([bytes.subarray(base + entry.offset, base + entry.offset + entry.length)], { type: entry.mime }));
   }
 }
 

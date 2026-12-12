@@ -2,7 +2,8 @@
 // each external music bed, as published to Blossom.
 declare module 'virtual:hof-napplet-assets' {
   const manifest: {
-    packs: { sha256: string }[];
+    packs: { sha256: string; paths?: string[] }[];
+    embedded?: string;
     external: Record<string, { sha256: string; mime: string }>;
   };
   export default manifest;
