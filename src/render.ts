@@ -1036,6 +1036,8 @@ export function renderScene(scene: Scene): void {
       bob: Math.sin(scene.time * 26) * speedPct * (cave ? .65 : 1.15),
       wipeout: scene.wipeout,
       spin: player.z * 0.03,
+      travelM: world.odometerM,
+      speedMps: player.speed / UNITS_PER_M,
       speed: speedPct,
       time: scene.time,
       set: scene.heroSet,

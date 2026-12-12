@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { ART_URLS } from './sprites.js';
 import { SPRITE_WORLD_WIDTH, VERGE, pickupLift, sceneryOffset } from './geometry.js';
 import { hairPose, leanPose } from './rider.js';
+import { rollerTurns } from './stone-rollers.js';
 import { ghostVisibility } from './ghost.js';
 import { wipeoutPose } from './wipeout.js';
 import { rivalBank, strideFrame, trafficAngle, tyreLoad } from './traffic-art.js';
@@ -42,6 +43,16 @@ describe('traffic projections', () => {
         expect(right[2].x + right.at(-1)!.x).toBeGreaterThanOrEqual(0);
       }
     }
+  });
+
+  it('rolls each axle once per circumference and keeps phase through long runs', () => {
+    for (const front of [true, false]) {
+      const turn = 2*Math.PI*(front ? .266 : .294);
+      expect(rollerTurns(0,front)).toBe(0);
+      expect(rollerTurns(turn,front)).toBeCloseTo(1);
+      expect(rollerTurns(42000+turn/4,front)-rollerTurns(42000,front)).toBeCloseTo(.25);
+    }
+    expect(rollerTurns(1,true)).toBeGreaterThan(rollerTurns(1,false));
   });
 
   it('follows all four stone rollers as the cart changes direction', () => {

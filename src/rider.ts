@@ -6,6 +6,7 @@ import { clamp } from './util.js';
 import { drawWipeout } from './wipeout.js';
 import { painted } from './paint.js';
 import { drawFootprint } from './vehicle-ground.js';
+import { drawRollers } from './stone-rollers.js';
 
 export interface RiderVisual {
   x: number; // screen x of the wheel contact
@@ -16,6 +17,8 @@ export interface RiderVisual {
   bob: number; // small vertical bob in px
   wipeout: number; // 0..1 crash animation progress (0 = riding)
   spin: number; // accumulated wheel rotation in radians
+  travelM?: number; // continuous cart distance, independent of the camera
+  speedMps?: number;
   speed: number; // 0..1, drives motion blur + wind
   time: number; // seconds, drives the hair flutter
   hair?: number;
@@ -128,11 +131,14 @@ export function drawRider(ctx: CanvasRenderingContext2D, store: SpriteStore, v: 
     drawFootprint(ctx, cart, 'stone-hero', lean, scale, scale);
   }
   ctx.drawImage(sprite.canvas, -(sprite.axleX ?? sprite.w/2)*scale, -(sprite.axleY ?? sprite.h)*scale, w, h);
+  if (cart && v.travelM !== undefined) {
+    const map = store.get('stone-rollers');
+    if (map) drawRollers(ctx, map, pose, scale, v.travelM, v.speedMps ?? 0);
+  }
   if (scooter) drawHair(ctx, store, sprite, scale, v.lean, v.speed, v.time, v.hair);
   ctx.restore();
 
-  // The hero's single rear wheel gets the centred wheel-blur. The cart's stone
-  // wheels are left as the art draws them (they can't be cleanly spun in code).
+  // The hero's single rear wheel gets the centred wheel-blur.
   if (v.wipeout === 0 && scooter) drawWheelBlur(ctx, wheelX, baseY, v.size * .43, v.spin, v.speed);
 }
 

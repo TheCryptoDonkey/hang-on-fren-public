@@ -119,6 +119,24 @@ resolution changes. Physical phone, TV, controller and sustained native
   music decoding, attract mode, wake, ride, steering and brake inputs, pause,
   resume and return to the title in all four modes. No napplet was published.
 
-This evidence covers a local preview. The public service and client remain
-unchanged. See the [scoreboard v2 rollout order](../deployment.md) before
-activating a new web build.
+## Release and cart follow-up
+
+The initial preview above preceded the [scoreboard v2 rollout](../deployment.md).
+The checked API passed recovery against an isolated copy of the existing
+journal. The live service retained the journal, signer and relay settings.
+No historic scores were migrated. The [first deployment](https://github.com/TheCryptoDonkey/hang-on-fren-public/actions/runs/48928676372)
+served revision `1b009523e94adee4bbbd9f800cf9e9a0d12cf0f4`.
+
+The next local build, `20261212042001`, added a 72,712-byte lossless
+roller map. In all nine steering poses the browser compared the cart
+at rest, after 3 cm of travel and after a complete turn on each axle.
+All four stones moved, returned to their original phase after their own
+circumference and stayed still without travel. No pixels changed outside
+the visible stone. The Riders gallery now shows this in slow motion.
+Both staged passes remain in the screenshot collection.
+
+All 457 unit tests passed, along with the four championship finishes,
+the 1,115 contact checks and the two wipeouts. The layout checks now
+include a 200 × 160 touch player. The rebuilt napplet uses 33,097,527
+bytes of managed resources, with 456,905 bytes to spare. The same six
+conformance checks passed and five were skipped.
