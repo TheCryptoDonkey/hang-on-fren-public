@@ -48,6 +48,24 @@ describe('claim-rules', () => {
     expect(parseClaim(validClaim({ tour: 'moon' as ClaimInput['tour'] }), NOW)).toMatchObject({ ok: false, error: 'invalid_payload' });
   });
 
+  it('accepts one daily leg with up to one metre of final-frame overshoot', () => {
+    const daily = validClaim({ tour: 'daily', level: 1, distance_m: 4200, ended_by: 'finish', duration_s: 56 });
+    for (const distance_m of [4200, 4201]) expect(parseClaim({ ...daily, distance_m }, NOW).ok).toBe(true);
+    for (const distance_m of [4199, 4202]) {
+      expect(parseClaim({ ...daily, distance_m }, NOW)).toMatchObject({ ok: false, error: 'implausible_distance' });
+    }
+    expect(parseClaim({ ...daily, level: 2 }, NOW)).toMatchObject({ ok: false, error: 'invalid_level' });
+    expect(parseClaim({ ...daily, distance_m: 3500, ended_by: 'time' }, NOW).ok).toBe(true);
+  });
+
+  it('bounds new World claims without stranding earlier journal entries', () => {
+    const world = validClaim({ tour: 'world', distance_m: 16800, level: 4, ended_by: 'finish' });
+    expect(parseClaim(world, NOW).ok).toBe(true);
+    expect(parseClaim({ ...world, level: 5 }, NOW)).toMatchObject({ ok: false, error: 'invalid_level' });
+    expect(parseClaim({ ...world, distance_m: 20000 }, NOW)).toMatchObject({ ok: false, error: 'implausible_distance' });
+    expect(parseClaim({ ...world, level: 5, distance_m: 20000 }, NOW, true).ok).toBe(true);
+  });
+
   it('accepts stone claims across its five legs, refuses beyond', () => {
     // The secret trip runs five legs (21 km) — a finish claims at level 5.
     expect(parseClaim(validClaim({ tour: 'stone', level: 2, distance_m: 5000, score: 12000, duration_s: 90, started_at: NOW - 100_000 }), NOW).ok).toBe(true);
@@ -113,6 +131,14 @@ describe('claim-rules', () => {
       ended_by: 'finish',
     }), NOW);
     expect(result.ok).toBe(true);
+  });
+
+  it('allows the orange line on a complete browser-driven Stone ride only', () => {
+    const ride = validClaim({ tour: 'stone', level: 5, distance_m: 21000, duration_s: 271,
+      started_at: NOW - 271_400, finished_at: NOW, score: 1458129, roses: 0, crashes: 14, ended_by: 'finish', overtakes: 369, drifts: 1 });
+    expect(parseClaim(ride, NOW).ok).toBe(true);
+    expect(parseClaim({...ride, tour:'grand'}, NOW)).toMatchObject({error:'implausible_score'});
+    expect(parseClaim({...ride, score: 6_000_000}, NOW)).toMatchObject({error:'implausible_score'});
   });
 
   it('rejects out-of-range levels', () => {

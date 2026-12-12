@@ -1,107 +1,160 @@
 # Hang On, Fren
 
-A browser arcade racer built with Vite, TypeScript, Canvas2D, generated art, and
-local-only high scores.
+[Play Hang On, Fren](https://hang-on-fren.playechoseven.com/) in a browser.
+Race a Vespa from the Amalfi Coast to the Golden Coast, take on five rivals
+or chase a friend's ghost. The game uses TypeScript, Vite and Canvas 2D.
 
-The main run is a 42 km grand tour through ten 4.2 km regions. Its 10.4 km road
-loop includes two blind-summit traps and the two-kilometre Billion Bend: a long
-tightening left that snaps through a hard transition into a long right.
+## Choose your ride
 
-The opening three regions form a 12.6 km Fren Rival Tour against a persistent
-red-helmet rider, with live gaps and checkpoint ranks. Clean overtakes, near
-misses, pickups, and slipstream slingshots build FREN FLOW for up to a 2× action
-score multiplier; wipeouts break the chain, but the full grand tour continues.
+| Ride | Distance | Challenge |
+| --- | --- | --- |
+| Grand Tour | 42 km | Ten distinct regions, from Alpine switchbacks to Neon City tunnels and volcanic chicanes. Beat at least three of Fren, Whale, Degen, HODLer and Donkey **and finish** to win the championship. |
+| 600B World Tour | 16.8 km | Ride from Manchester through Prague and Mallorca to the Taj Mahal rose garden. |
+| 600B Years BC | 21 km | Dodge prehistoric traffic and outrun the eruption across five eras. |
+| Daily Fren | 4.2 km | Race the Amalfi opener on Classic without rivals. Everyone gets the same traffic and pickup seed, renewed at midnight UTC. |
 
-A second journey, the 600B WORLD TOUR, rides the conference circuit: 16.8 km
-through historical Manchester (Cottonopolis mills), Old Prague (the
-astronomical clock), Old Mallorca (Tramuntana windmills), and a Taj Mahal
-finale drenched in roses. Pick the tour from the title screen (▲▼ / T or tap);
-the choice persists locally. Some regions carry bespoke music beds — the
-Amalfi opener and all four world-tour cities — switching on the checkpoint.
+Choose Cruise, Classic or Degen for the three longer tours. In the Garage,
+check the ten Grand Tour medal goals, equip unlocked paint or toggle your
+personal best ghost.
 
-Double-tapping `+` mid-run skips to the next level. It's a cheat and the game
-treats it as one: a cheated run keeps its local score but is never submitted
-to gamestr.
+Leave the main menu idle for 25 seconds to watch a silent demonstration
+of the selected ride. Press a key, use the controller or tap to return.
+It respects reduced motion and leaves your scores and saves alone.
 
-## Development
+The five Grand Tour rivals look through bends and brake for traffic.
+They leave passing room and hold their side when you draw level.
+Replay ghosts fade near riders and cars so you can see the road ahead.
 
-```sh
-npm ci
-npm run dev
-```
+## Controls
 
-## Checks
+| Action | Keyboard | Gamepad |
+| --- | --- | --- |
+| Choose tour | ↑ ↓ or T | Up or down |
+| Choose difficulty | ← → or A D | Left or right |
+| Ride or retry | Enter or Space | A |
+| Steer | ← → or A D | Left stick or D-pad |
+| Brake | ↓, S or Space | A or either trigger |
+| Pause or resume | Esc | Start |
+| Garage / Standings | G / L | X / Y |
+
+On touchscreens, tap the menu buttons, steer with the arrows, brake with
+**SLOW** and pause with **Ⅱ**. On the title screen, press H for Riding School
+or N for Nostr sign-in on the web. Press Q while paused to quit. After entering
+a callsign, press Enter to confirm. From results, R retries and Esc returns to
+the tours.
+
+Throttle is automatic. Petrol adds 21 seconds and roses give turbo. Slip in
+behind traffic, then pull out when the gauge lights up for a slingshot.
+Brake into a bend or flick out and back to drift. Countersteer to tighten
+the line and release to bank the points. Chain clean passes, near misses,
+pickups and slingshots for up to 2× action points.
+
+Press `+` twice quickly to skip to the next gate or finish. Skipped metres
+earn no points. The whole ride becomes **Practice**, with no standings entry,
+personal best, unlocks, medals, sharing or public score submission.
+
+## Standings and privacy
+
+- **Local** shows this device's top five rides for the selected tour or daily
+  date. **Archive** keeps the original mixed board. Personal records and
+  ghosts are stored by tour and difficulty, or by day for Daily Fren.
+- **My week** adds your local Daily Fren bests since Monday UTC. On the web,
+  **Gamestr** shows each rider's best for the tour or day. **Cup** sums each
+  rider's best published Daily Fren score per day since Monday UTC. Both
+  online views depend on what the relays return and may be incomplete.
+- The web game automatically tries to submit positive ranked scores to the
+  same-origin claim service, including guest scores. Published results link
+  your callsign and ride statistics to your guest or signed-in Nostr public
+  key. Creating or renaming a guest also sends a public profile to relays.
+  Retry a pending personal claim with the same account. Removing a local
+  receipt leaves any published score in place.
+
+Ghosts stay on your device until you choose **Race a Fren**. The web link
+contains your name, ride settings, score, distance, duration and sampled
+riding line and lean. It includes your Nostr public key if signed in. It omits
+guest keys and sign-in credentials. Anyone with the link can read or forward
+it. Ghosts are unverified and cannot collide with you. Riding against an
+imported ghost is a friendly match with no rankings, personal records or
+unlocks. **Race card** shares or downloads a PNG of your name and result,
+including after a friendly match.
+
+## Development and checks
+
+Use Node.js 22. Run `npm ci` and `npm run dev` for the local web client.
+Install Chromium once with `npx playwright install chromium` for browser checks.
 
 ```sh
 npm test
 npm run build
+npm run test:championship
+npm run test:qr
+npm run build:server
+node tools/claim-recovery-smoke.mjs
 ```
+
+The championship check runs all four rides in Chromium with an accelerated
+clock, simulated gamepad and isolated network. The QR check uses the built
+client. Claim recovery uses the compiled server, disposable keys and a local
+relay. For an optional same-machine comparison with Git revision `5fa781b`,
+run `ADAPTIVE=1 REPS=1 node tools/perf/championship.mjs`.
 
 ## Support
 
-Hang On, Fren follows a value-for-value model. Support links are optional and
-separate from gameplay score:
-
-- Lightning: `profusemeat89@walletofsatoshi.com`
-- Geyser: <https://geyser.fund/project/forgesworn?hero=geyserannually1>
-- Ko-fi: <https://ko-fi.com/brays>
-
-The same links are available on the public support page at `/support.html`.
+[Support the ride](https://hang-on-fren.playechoseven.com/support.html)
+via Lightning (`profusemeat89@walletofsatoshi.com`),
+[Geyser](https://geyser.fund/project/forgesworn?hero=geyserannually1) or
+[Ko-fi](https://ko-fi.com/brays). Self-confirming support unlocks Rose Gold
+paint for 24 hours. It has no effect on handling, time or scores.
 
 ## Deployment
 
-The public repo deploys to GitHub Pages through `.github/workflows/pages.yml`.
-The workflow builds the static Vite app and publishes `dist/`; it does not need
-SSH keys, server IPs, Caddy config, or Cloudflare origin details.
-
-Private deployment topology belongs outside this repo.
+See the [deployment guide](docs/deployment.md) for the checked custom-domain
+client, the separate score API rollout and the static GitHub Pages build.
+[game.json](game.json) supplies the phone controller profile and publisher
+metadata for the [Gamestr listing](docs/gamestr-listing.md).
 
 ## Napplet edition
 
-The same game also builds as a [NIP-5D](https://github.com/nostr-protocol/nips/pull/2303)
-napplet for napplet shells such as [napplet.soy](https://napplet.soy).
+The [NIP-5D](https://github.com/nostr-protocol/nips/pull/2303) napplet for
+shells such as [napplet.soy](https://napplet.soy) includes all four rides,
+the Garage and local standings. Riders play as guests. The shell's storage
+NAP holds saved state. Nostr sign-in, public claims and boards, phone pairing,
+challenge links and race card sharing are web-only.
 
 ```sh
 npm run build:napplet   # dist-napplet/index.html + dist-napplet-assets/
-npm run test:napplet    # napplet conformance checks in headless Chromium
+npm run test:napplet    # conformance checks in headless Chromium
 ```
 
-`vite.napplet.config.ts` swaps the modules that need network access, browser
-storage or the arcade window for the versions in `src/napplet/`. The web build
-is unaffected. The napplet is a small single HTML file; its art, pickups and
-sound effects travel in one external pack loaded before the title screen, and
-each music bed (96 kbps stereo AAC, needs `ffmpeg`; `HOF_NAPPLET_MUSIC=none`
-leaves music out) is a separate external file fetched when first needed. The
-shell serves them from Blossom by sha256.
+`vite.napplet.config.ts` selects the shell adapters in `src/napplet/`. The
+HTML loads two external packs before the title screen. One holds scenery,
+interface art and effects. The other holds the Blender sheets. Music loads
+per track as 80 or 96 kbps stereo AAC, using the WAV masters where available.
+The build checks the 10 MiB limit per resource and 32 MiB across all managed
+assets. The shell fetches assets from Blossom by SHA-256. Install `ffmpeg`
+to build music or set `HOF_NAPPLET_MUSIC=none`.
 
-To publish, keep a separate soyLI project (made with `soyli new`) holding only
-the build, because soyLI publishes the project's whole Git tree. With the
-project at `../hang-on-fren-napplet` (or `HOF_NAPPLET_PROJECT`):
+Keep a dedicated `soyli new` project at `../hang-on-fren-napplet` or set
+`HOF_NAPPLET_PROJECT`. soyLI publishes the entire project Git tree.
+`npm run napplet:release` builds, copies the files there and runs `soyli check`.
+In that project, use `soyli dev` to test. When ready to publish, run
+`soyli checkpoint "…"` and `soyli publish`. Preserve the project's
+`napplet.json` because its `identifier` selects the listing.
 
-```sh
-npm run napplet:release   # build, copy into the project, soyli check
-```
+With the default soundtrack and `soyli dev` running, pass its local preview
+URL to `npm run test:napplet:play -- <url>` from this repository. The test
+checks vehicle sheets, music decoding, idle demo, wake and controls in all
+four modes. Set `BROWSER_CHANNEL=chrome` to use installed Chrome.
 
-Then, in the project, `soyli dev` to try it, `soyli checkpoint "…"` and
-`soyli publish`. Keep the project's `napplet.json`: its `identifier` decides
-which listing a publish updates.
+## Art and licence
 
-Differences in the napplet edition:
+The game loads assets from `public/`, including compressed `.m4a` music.
+Tracked originals live in `art-originals/` alongside the WAV masters.
+Local references in `.art-ref/` are optional.
 
-- Saved state uses the shell's storage NAP instead of `localStorage`.
-- Riders play as local guests. There is no Nostr sign-in, no gamestr score
-  claims or global board, and no phone controller pairing.
-
-## Art Sources
-
-The shipped game art lives under `public/`. Local source/reference material in
-`.art-ref/` and `art-originals/` is ignored by git and is not required to play
-or build the game — except `art-originals/music/`, where the original
-uncompressed WAV music masters are tracked in-repo (the game itself loads the
-compressed `.m4a` copies from `public/music/`).
-
-## License
+See the [vehicle art guide](tools/blender/README.md) for the Blender
+sources, decal credits and local Chrome gallery. The
+[championship checks](docs/evidence/championship.md) cover gameplay,
+controls and local rendering performance.
 
 MIT. See [LICENSE](LICENSE).
-
-The publisher-owned `game.json` defines game metadata, scoring, capabilities and `controller.profile`. The game reads its phone control defaults from that file; the same file is published at `/game.json` for Gamestr catalogues. The game definition extension is proposed and is not yet adopted by gamestr.io.

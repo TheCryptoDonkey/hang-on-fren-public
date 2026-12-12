@@ -6,7 +6,7 @@
 // Output:
 // - dist-napplet/index.html: the small single-file napplet.
 // - dist-napplet-assets/: the external files it loads through the shell from
-//   Blossom, by sha256: art.hofpack (art, pickups, sfx) and one 96 kbps stereo
+//   Blossom, by sha256: art.hofpack, vehicles.hofpack and one stereo
 //   AAC file per music bed, plus assets.json listing them. Register these with
 //   the publishing project (tools/napplet-sync.mjs) before publishing.
 //
@@ -27,6 +27,7 @@ const ASSETS_OUT = join(ROOT, 'dist-napplet-assets');
 const PACKED_DIRS = ['art/', 'pickups/', 'sfx/'];
 // Blossom resources are capped at 10 MiB each.
 const MAX_EXTERNAL_BYTES = 10 * 1024 * 1024;
+const MAX_MANAGED_BYTES = 32 * 1024 * 1024;
 const MIME: Record<string, string> = {
   '.webp': 'image/webp',
   '.png': 'image/png',
@@ -81,10 +82,19 @@ const AAC_ENCODER = (() => {
 
 function encodeMusic(file: string): string {
   mkdirSync(MUSIC_CACHE, { recursive: true });
-  const out = join(MUSIC_CACHE, `${basename(file, '.m4a')}-${AAC_ENCODER}-96k-${statSync(file).mtimeMs}.m4a`);
+  // Avoid a second lossy encode wherever there is a master. Reserve room
+  // for both vehicle sequences by using 80 kbps on the three longest WAVs.
+  const dir = join(ROOT,'art-originals/music');
+  const name = basename(file, '.m4a');
+  const master = existsSync(dir) && readdirSync(dir).find(wav => wav.endsWith('.wav') &&
+    basename(wav,'.wav').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/-circuit$|-$/,'') === name);
+  const source = master ? join(dir,master) : file;
+  const rate = ['old-manchester-loose-gears', 'taj-mahal-roses-at-dawn', 'dawn-of-everything'].includes(name)
+    ? '80k' : '96k';
+  const out = join(MUSIC_CACHE, `${name}-${AAC_ENCODER}-${rate}-${statSync(source).mtimeMs}.m4a`);
   if (!existsSync(out)) {
     try {
-      execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', file, '-vn', '-c:a', AAC_ENCODER, '-b:a', '96k', out]);
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', source, '-vn', '-c:a', AAC_ENCODER, '-b:a', rate, out]);
     } catch (error) {
       throw new Error(`napplet music needs ffmpeg on PATH (or set HOF_NAPPLET_MUSIC=none): ${String(error)}`);
     }
@@ -141,7 +151,13 @@ function externalAssets(): Plugin {
       mkdirSync(ASSETS_OUT, { recursive: true });
       const listed: ExternalAsset[] = [];
       const paths = referencedAssets();
-      const packHash = writeExternal('art-pack', 'art.hofpack', buildPack(paths.filter(path => !path.startsWith('music/'))), listed);
+      const staticPaths = paths.filter(path => !path.startsWith('music/'));
+      // Keep the original textures and break out the independently updated
+      // vehicle sheets. Each resource must fit the 10 MiB Blossom limit.
+      const packs = ['art', 'vehicles'].map((id, i) => {
+        const files = staticPaths.filter(path => path.startsWith('art/motor-') === (i === 1));
+        return { sha256: writeExternal(id + '-pack', id + '.hofpack', buildPack(files), listed) };
+      });
       const external: Record<string, { sha256: string; mime: string }> = {};
       if (MUSIC !== 'none') {
         for (const path of paths.filter(path => path.startsWith('music/'))) {
@@ -150,10 +166,11 @@ function externalAssets(): Plugin {
           external[path] = { sha256: hash, mime: 'audio/mp4' };
         }
       }
-      writeFileSync(join(ASSETS_OUT, 'assets.json'), `${JSON.stringify(listed, null, 2)}\n`);
       const total = listed.reduce((sum, asset) => sum + asset.bytes, 0);
+      if (total > MAX_MANAGED_BYTES) throw new Error(`Napplet assets exceed the 32 MiB soyLI limit by ${total - MAX_MANAGED_BYTES} bytes`);
+      writeFileSync(join(ASSETS_OUT, 'assets.json'), `${JSON.stringify(listed, null, 2)}\n`);
       this.info(`${listed.length} external assets, ${(total / 1048576).toFixed(1)} MiB, in dist-napplet-assets/ (music: ${MUSIC})`);
-      return `export default ${JSON.stringify({ pack: { sha256: packHash }, external })};`;
+      return `export default ${JSON.stringify({ packs, external })};`;
     },
   };
 }

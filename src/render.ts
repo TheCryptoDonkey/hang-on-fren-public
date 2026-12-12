@@ -3,19 +3,25 @@
 // hill occlusion, then the rider on top. Pure drawing over already-updated
 // state — all physics lives in road.ts / world.ts.
 
-import { ROAD, RIDER_SCREEN_FRAC, project, findSegment, yawPan, riderScreenX, dashTailCover } from './road.js';
+import { ROAD, RIDER_FWD, RIDER_SCALE, RIDER_SCREEN_FRAC, UNITS_PER_M, project, findSegment, yawPan, riderScreenX, dashTailCover } from './road.js';
 import type { Track, Player, Segment } from './road.js';
-import type { World } from './world.js';
-import { signedForward } from './world.js';
+import type { World, Car } from './world.js';
+import { lanePosition, DRAFT_RANGE, HIT_NOSE, SLING_MIN_CHARGE, sceneryBlocked, signedForward, wakeHalfWidth } from './world.js';
 import type { SpriteStore, SpriteImage } from './sprites.js';
 import {
-  DEFAULT_PALETTE, DEFAULT_TERRAIN, resolveScenerySprite,
+  DEFAULT_PALETTE, DEFAULT_TERRAIN, mixHex, resolveScenerySprite,
   type GroundKind, type Palette, type SceneryKit, type SideKind, type Terrain, type TimeOfDay,
 } from './stages.js';
-import { spriteWorldWidth } from './geometry.js';
-import { drawRider, riderSize } from './rider.js';
+import { pickupLift, sceneryOffset, spriteWorldWidth, VERGE } from './geometry.js';
+import { drawHair, drawRider, leanCorrection, leanPose, riderSize } from './rider.js';
+import { drawTraffic, strideFrame, trafficAngle, tyreLoad } from './traffic-art.js';
+import { trackHalfWidth, treadWidth } from './vehicle-ground.js';
+import { ghostVisibility } from './ghost.js';
+import { rivalGapM } from './rival.js';
+import { painted } from './paint.js';
 import type { Smoke } from './smoke.js';
 import { drawSmoke } from './smoke.js';
+import { drawPosts, POST_SPACING } from './road-posts.js';
 import { clamp, lerp, wrap } from './util.js';
 
 /**
@@ -202,6 +208,7 @@ function drawClouds(
   w: number,
   horizon: number,
   drift: number,
+  pan: number,
   palette: Palette,
   time: number,
   cover: number,
@@ -226,7 +233,7 @@ function drawClouds(
   for (let i = 0; i < CLOUDS; i += 1) {
     const depth = 0.4 + hash(i * 4.1) * 0.6; // high clouds bigger, drift faster
     const along = time * (3 + depth * 11) + hash(i * 9.7) * span;
-    const cx = wrap(along - drift * depth * 0.5, span) - (span - w) / 2;
+    const cx = wrap(along - drift * depth * 0.5, span) - (span - w) / 2 + pan;
     const cy = horizon * (0.05 + hash(i * 2.3 + 3) * 0.5);
     // Fade toward the horizon so they melt into the haze, not stop at a line.
     const near = clamp(1 - cy / (horizon * 0.9), 0, 1);
@@ -243,6 +250,47 @@ function drawClouds(
   }
   ctx.globalAlpha = 1;
   ctx.restore();
+}
+
+// Reuse the same sparse field in the snowy pass, the two forests and on the
+// volcano. Depth advances by metres, while the wind keeps blowing at a stop.
+// Square flecks and two-tone leaves match the pixel textures on the road.
+const MOTES = Array.from({ length: 48 }, (_, i) => ({
+  phase: hash(i * 2.17), height: hash(i * 10.8), offset: (hash(i * 4.52) - 0.5) * 1.8,
+  wind: 0.65 + hash(i * 6.7),
+}));
+
+function drawWeather(
+  ctx: CanvasRenderingContext2D, width: number, height: number, horizon: number, centre: number,
+  biome: TimeOfDay['a'], metres: number, time: number, visibility: number,
+): void {
+  const snow = biome === 'alpine';
+  const embers = biome === 'volcano' || biome === 'jurassic-eruption';
+  if (!snow && !embers && biome !== 'valley' && biome !== 'autumn') return;
+  const light = snow ? '#ffffff' : embers ? '#ffe483' : biome === 'valley' ? '#fff5fa' : '#ffd267';
+  const shade = embers ? '#ff6926' : biome === 'valley' ? '#ff98b9' : '#ce4b20';
+  for (let i = 0; i < MOTES.length; i++) {
+    const p = MOTES[i];
+    const depth = (metres / 135 + p.phase) % 1;
+    const scale = 0.12 + depth * depth;
+    const wind = Math.sin(time * p.wind + i);
+    const fall = (p.height + time * p.wind * 0.063) % 1;
+    const dx = (p.offset + wind * 0.09) * scale;
+    if (Math.abs(dx) < 0.08 || Math.abs(dx) > 0.78) continue;
+    const x = centre + dx * width;
+    const y = horizon + (embers ? 0.68 - fall : fall - 0.61) * height * scale;
+    const s = Math.max(1, Math.round(height * scale * (snow ? 0.008 : 0.012)));
+    // Leave the line of sight to traffic clear, and fade at the loop seams.
+    ctx.globalAlpha = visibility * Math.min(0.92, (Math.abs(dx) - 0.08) * 8,
+      (1 - depth) * 8, depth * 6, fall * 9, (1 - fall) * 9);
+    ctx.fillStyle = light;
+    ctx.fillRect(x, y, s, s * (snow ? 1 : 0.6));
+    if (!snow) {
+      ctx.fillStyle = shade;
+      ctx.fillRect(x + s * wind * 0.5, y + s * 0.5, s * 0.78, s * 0.54);
+    }
+  }
+  ctx.globalAlpha = 1;
 }
 
 /**
@@ -306,6 +354,7 @@ function polygon(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: numb
 // The sea-meets-sky horizon sits at roughly this fraction down each generated
 // backdrop; we anchor that line to the road's horizon.
 const BACKDROP_HORIZON_FRAC = 0.55;
+const MAX_HORIZON = 0.62;
 
 /**
  * Draw the gpt-image Amalfi horizon: crossfade the two time-of-day backdrops for
@@ -332,7 +381,11 @@ function drawHorizonArt(
     if (alpha <= 0) return;
     // Cover the width with generous headroom: the backdrop has to survive both
     // the curve parallax AND a full camera-yaw pan without showing an edge.
-    const scale = (w / img.w) * 1.5;
+    // On a tall screen fitting only by width exposed a hard seam halfway up
+    // the sky. Cover the greatest possible rise plus camera bank and impact.
+    // Use the viewport bound so the picture never zooms while cresting a hill.
+    const skyHeight = h * MAX_HORIZON + w * 0.03 + 16;
+    const scale = Math.max(w * 1.5 / img.w, skyHeight / (img.h * BACKDROP_HORIZON_FRAC));
     const dw = img.w * scale;
     const dh = img.h * scale;
     const margin = (dw - w) / 2;
@@ -552,6 +605,13 @@ interface EntityDraw {
   sprite: string;
   bobY: number;
   fwd: number;
+  rivalColour?: string;
+  heading?: number;
+  car?: Car;
+  curve?: number;
+  ground?: GroundKind;
+  ghostLean?: number;
+  ghostOpacity?: number;
   seed: number; // stable per-entity value (its world z) — decorrelates the pickup
   //               glow WITHOUT tying its animation rate to how fast you approach.
 }
@@ -569,6 +629,9 @@ export interface Scene {
   boost: number; // 0..1 turbo intensity
   sling?: number; // 0..1 slipstream slingshot intensity
   draft?: number; // 0..1 banked draft charge while tucked in a wake
+  /** The replay distance is relative to the bike, never a looping track z. */
+  ghost?: { distanceM: number; x: number; lean: number };
+  livery?: string;
   wobble?: number; // 0..1 beer intensity — drunken camera sway + double vision
   trip?: number; // 0..1 fly-agaric intensity — full psychedelic colour trip
   palette?: Palette; // time-of-day colours; defaults to bright day
@@ -581,8 +644,7 @@ export interface Scene {
   smoke?: Smoke[]; // tyre-smoke puffs, drawn under the rider
   enclosure?: number; // 0..1 how deep under a tunnel/bridge the bike is
   terrain?: Terrain; // what the ground does either side of the verge (cliff/sea/drop)
-  /** Drop the rider (and their flame/streaks) from the frame — the victory
-   *  tableau shows the finish cast, not the back of the scooter. */
+  /** Clear the racing line for the finish portrait, preserving the landscape. */
   hideRider?: boolean;
   /** Which player sprite family to draw: 'hero' (the Vespa, default) or
    *  'caveman' (the prehistoric tour's log car). */
@@ -600,6 +662,7 @@ export interface Scene {
 
 /** Frame-wide low-detail switch, set from scene.detail each renderScene. */
 let LOW_DETAIL = false;
+const SKY_LOOKAHEAD = 48;
 
 // Offscreen frame snapshots reused by the pickup effects (no per-frame alloc).
 let effectSnap: HTMLCanvasElement | null = null;
@@ -650,6 +713,7 @@ export function renderScene(scene: Scene): void {
   // Project the road, accumulating the curve offset (x, dx) like Hang-On.
   let x = 0;
   let dx = -(baseSegment.curve * basePercent);
+  let bend = 0;
   let maxY = height;
   const drawn: Segment[] = [];
 
@@ -659,6 +723,9 @@ export function renderScene(scene: Scene): void {
     const camZ = player.z - (looped ? track.length : 0);
     project(seg.p1, cameraX - x, cameraY, camZ, width, height, ROAD.roadWidth, xPan);
     project(seg.p2, cameraX - x - dx, cameraY, camZ, width, height, ROAD.roadWidth, xPan);
+    // Interpolate both ends of a 96 m window. A far-off switchback used to
+    // throw the panorama across its full scroll range before the first turn.
+    if (n === SKY_LOOKAHEAD) bend = (dx + basePercent * seg.curve) / SKY_LOOKAHEAD;
     x += dx;
     dx += seg.curve;
 
@@ -678,7 +745,7 @@ export function renderScene(scene: Scene): void {
   ctx.save();
   if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
 
-  const horizon = clamp(drawn.length ? drawn[drawn.length - 1].p2.screen.y : height * 0.5, height * 0.18, height * 0.62);
+  const horizon = clamp(drawn.length ? drawn[drawn.length - 1].p2.screen.y : height * 0.5, height * 0.18, height * MAX_HORIZON);
 
   // BANK. The whole view rolls about the horizon, so the world tilts as the bike
   // leans — the single cheapest thing that stops a pseudo-3D road reading as a
@@ -696,26 +763,37 @@ export function renderScene(scene: Scene): void {
   // Falls back to the code-drawn seascape only if the backdrop art isn't loaded.
   // The yaw pans the horizon by exactly as much as it pans the road, so the two
   // stay locked together through a corner.
-  const horizonShift = x * 0.02 + player.x * width * 0.08;
+  const horizonShift = width * (bend * 0.032 + player.x * 0.045);
   if (!drawHorizonArt(ctx, width, height, horizon, horizonShift, xPan, store, scene.timeOfDay, palette)) {
     drawBackground(ctx, width, height, horizon, horizonShift, xPan, palette, scene.time);
   }
   // Weather drifts over the painted sky — but not through a tunnel roof.
-  drawClouds(ctx, width, horizon, horizonShift + xPan, palette, scene.time, scene.enclosure ?? 0);
+  drawClouds(ctx, width, horizon, horizonShift, xPan, palette, scene.time, scene.enclosure ?? 0);
   // …and on the prehistoric night leg, something else is up there too.
   drawUfo(ctx, width, horizon, palette, scene.time, scene.enclosure ?? 0, store, cave);
+
+  // Glare over the sky, behind opaque structures and traffic — a
+  // flare that washes out the car you are about to hit is a lens effect that has
+  // started playing the game for you. Killed under cover, where there is no sun.
+  const sunlit = 1 - clamp(scene.enclosure ?? 0, 0, 1);
+  if (sunlit > 0.02 && !LOW_DETAIL) {
+    drawSunFlare(ctx, width, height, horizon, xPan, horizonShift, palette, scene.boost, sunlit);
+    const sky = scene.timeOfDay;
+    if (sky && sky.t < 1) drawWeather(ctx, width, height, horizon, width / 2 + xPan, sky.a, world.odometerM, scene.time, sunlit * (1 - sky.t));
+    if (sky && sky.t > 0) drawWeather(ctx, width, height, horizon, width / 2 + xPan, sky.b, world.odometerM, scene.time, sunlit * sky.t);
+  }
 
   // Road, far to near so nearer segments overwrite fog on farther ones.
   // Anything at or past a tunnel mouth is drawn THROUGH it — see findAperture.
   const aperture = findAperture(track, baseSegment.index, height);
   const lamps: Lamp[] = [];
   let clipped = false;
-  // Nearest-neighbour for the whole ground pass: the tile patterns MUST scale
-  // into hard square texels, not bilinear soup. (Sprites set their own flag.)
+  // Ground tiles have dedicated mips. Sprites set their own smoothing below.
   ctx.imageSmoothingEnabled = false;
   // Resolve the frame's ground patterns once — the per-band loop below runs
   // hundreds of times and must never touch the tile cache or allocate.
   const groundTiles = resolveGroundTiles(ctx, palette, terrain);
+  const sponsor = !cave ? store.get('sign-sponsors')?.canvas : undefined;
   const boreShade = boreShadeColour(scene.enclosure ?? 0, cave);
   for (let i = drawn.length - 1; i >= 0; i -= 1) {
     const seg = drawn[i];
@@ -731,7 +809,7 @@ export function renderScene(scene: Scene): void {
         clipped = false;
       }
     }
-    renderSegment(ctx, width, height, seg, n / ROAD.drawDistance, palette, lamps, terrain, scene.time, groundTiles, cave, boreShade, scene.boost);
+    renderSegment(ctx, width, height, seg, n / ROAD.drawDistance, palette, lamps, terrain, scene.time, groundTiles, sponsor, cave, boreShade, scene.boost);
   }
   if (clipped) ctx.restore();
   ctx.imageSmoothingEnabled = true;
@@ -746,17 +824,26 @@ export function renderScene(scene: Scene): void {
     const nearest = drawn[0]; // the road loop pushes near-to-far
     const roofY = upFrom(nearest.p1.screen, ROOF_Y, height);
     if (roofY > -height * ROLL_BLEED) {
-      ctx.fillStyle = mix(cave ? '#2a1c12' : '#20242b', palette.fog, 0.1);
+      ctx.fillStyle = cave ? '#1f150f' : '#131720';
       ctx.fillRect(-width * ROLL_BLEED, -height * ROLL_BLEED, width * (1 + 2 * ROLL_BLEED), roofY + height * ROLL_BLEED);
     }
   }
 
-  // Glare, over the sky and the road but UNDER the traffic and the rider — a
-  // flare that washes out the car you are about to hit is a lens effect that has
-  // started playing the game for you. Killed under cover, where there is no sun.
-  const sunlit = 1 - clamp(scene.enclosure ?? 0, 0, 1);
-  if (sunlit > 0.02 && !LOW_DETAIL) {
-    drawSunFlare(ctx, width, height, horizon, xPan, x * 0.02, palette, scene.boost, sunlit);
+  // Keep fittings in the same banked coordinate system as the ceiling.
+  // Draw before the traffic and the rider so a light never floats over them.
+  const masks = structureMasks(track, baseSegment.index, player.z, width, height, cave);
+  drawLamps(ctx, lamps, masks, player.z, track.length, scene.time);
+
+  // Project the headlamp pool onto the road, behind the bike and the
+  // other vehicles. Fall off towards the horizon and stay below the roof.
+  if ((scene.enclosure ?? 0) > .01) {
+    const beam = glowSprite('headlamp', '#ffe6ae', [[0,.34],[.6,.15],[1,0]]);
+    if (beam) {
+      const span = Math.min(width*.72, height*1.12);
+      ctx.globalAlpha = scene.enclosure ?? 0;
+      ctx.drawImage(beam, riderScreenX(width, camYaw, camLag)-span/2, height*.51, span, height*.38);
+      ctx.globalAlpha = 1;
+    }
   }
 
   // Entities: gather within the drawn window, sort far -> near, draw with clip.
@@ -767,7 +854,7 @@ export function renderScene(scene: Scene): void {
   // the old cause of the "flickering / jittering cars". Both p1 and p2 of that
   // segment were projected this frame (it's inside the draw window), so this is
   // never stale. Entities behind the camera (fwd < 0) are dropped outright.
-  const pushEntity = (z: number, offset: number, sprite: string, bobY: number): void => {
+  const pushEntity = (z: number, offset: number, sprite: string, bobY: number): EntityDraw | undefined => {
     const fwd = signedForward(z, player.z, track.length);
     if (fwd < 0 || fwd > maxFwd) return;
     const seg = findSegment(track, z);
@@ -776,13 +863,74 @@ export function renderScene(scene: Scene): void {
     const frac = clamp((wrap(z, track.length) - seg.index * ROAD.segmentLength) / ROAD.segmentLength, 0, 1);
     const scale = lerp(p1.scale, p2.scale, frac);
     if (scale <= 0) return;
-    entities.push({ sx: lerp(p1.x, p2.x, frac), sy: lerp(p1.y, p2.y, frac), scale, clip: seg.clip, offset, sprite, bobY, fwd, seed: z });
+    // A normal segment shares its upper clip edge with its near end.
+    // Only clip on a true crest, leaving space for tyre contact and shadows.
+    const clip = seg.clip < p1.y - .01 || p2.y >= p1.y ? seg.clip : height * (1 + ROLL_BLEED);
+    const entity = { sx: lerp(p1.x, p2.x, frac), sy: lerp(p1.y, p2.y, frac), scale, clip, offset, sprite, bobY, fwd, seed: z };
+    entities.push(entity);
+    return entity;
   };
+
+  // Draw the wake on the surface, below hazards and passing vehicles. Preserve
+  // Fren's original red helmet and blue jacket in the opening duel.
+  if (!scene.hideRider) for (const car of world.traffic) {
+    // The road loops. A rival far ahead on a different lap must never
+    // reappear on our start line, or ride into the trailing camera.
+    if (car.rival) {
+      const gap = rivalGapM(car.rival,world.odometerM);
+      if (gap < -4 || gap > maxFwd/UNITS_PER_M) continue;
+    }
+    const e = pushEntity(car.z, lanePosition(car), car.sprite, 0);
+    if (!e) continue;
+    e.car = car;
+    // Follow the local road tangent. Looking towards the screen centre
+    // incorrectly showed the whole side of a coach as the camera panned.
+    if (e.fwd < 220 * UNITS_PER_M) {
+      const probeZ = wrap(car.z + 6 * UNITS_PER_M, track.length);
+      const probe = findSegment(track, probeZ);
+      const t = (probeZ % ROAD.segmentLength) / ROAD.segmentLength;
+      const a = probe.p1.screen, b = probe.p2.screen;
+      const frontScale = lerp(a.scale, b.scale, t);
+      const lane = e.offset * ROAD.roadWidth * width / 2;
+      const steering = (lanePosition(car,6) - e.offset) * ROAD.roadWidth * width * .5;
+      const travel = lerp(a.x, b.x, t) - e.sx + (frontScale - e.scale) * lane + steering * frontScale;
+      e.heading = trafficAngle(travel, 1 - frontScale / e.scale, width);
+      e.curve = probe.curve;
+      e.ground = probe.overhead ? 'asphalt' : palette.ground;
+      if (!LOW_DETAIL && e.fwd < 95 * UNITS_PER_M && car.sprite.startsWith('car-')) {
+        drawTracks(ctx, width, track, player, e, car);
+      }
+    }
+    if (car.rival && car.rival.duel.name !== 'Fren') e.rivalColour = car.rival.duel.colour;
+    if (car.speed > 0 && e.fwd > HIT_NOSE && e.fwd < HIT_NOSE + DRAFT_RANGE * 1.6) {
+      drawWake(ctx, width, track, player, e, wakeHalfWidth(car), scene.time);
+    }
+  }
+  // Test the absolute race gap before wrapping so a distant replay cannot
+  // reappear a lap away. Depth sort and crest clipping are shared with traffic.
+  const ghost = scene.ghost;
+  if (ghost && !scene.hideRider && ghost.distanceM >= 0 && ghost.distanceM * UNITS_PER_M + RIDER_FWD < maxFwd) {
+    const z = wrap(player.z + RIDER_FWD + ghost.distanceM * UNITS_PER_M, track.length);
+    const frame = scene.cave ? 'caveman-straight' : 'hero-straight';
+    // A replay is allowed to take exactly our line or drive through today's
+    // traffic. Dissolve it at close quarters so no solid vehicle is obscured.
+    let alpha = ghostVisibility(ghost.distanceM, ghost.x-player.x, scene.cave ? .45 : .22);
+    for (const car of world.traffic) {
+      const distance = signedForward(z,car.z,track.length) / UNITS_PER_M;
+      if (Math.abs(distance) < 10) alpha = Math.min(alpha,
+        ghostVisibility(distance, ghost.x-lanePosition(car), spriteWorldWidth(car.sprite)/2+(scene.cave ? .24 : .12)));
+    }
+    const e = alpha > 0 && pushEntity(z, ghost.x, frame, 0);
+    if (e) {
+      e.ghostLean = ghost.lean;
+      e.ghostOpacity = alpha;
+    }
+  }
 
   // Potholes lie IN the road surface, so they go down before any entity: a
   // dark crater decal squashed into the ground plane, clipped like everything
   // else so a hill crest can still hide one until the last moment.
-  for (const hole of world.hazards) {
+  if (!scene.hideRider) for (const hole of world.hazards) {
     const fwd = signedForward(hole.z, player.z, track.length);
     if (fwd < 0 || fwd > maxFwd) continue;
     const seg = findSegment(track, hole.z);
@@ -817,16 +965,13 @@ export function renderScene(scene: Scene): void {
     ctx.restore();
   }
 
-  for (const pickup of world.pickups) {
+  if (!scene.hideRider) for (const pickup of world.pickups) {
     if (pickup.taken) continue;
     pushEntity(pickup.z, pickup.offset, PICKUP_SPRITE[pickup.kind] ?? 'pickup-petrol', Math.sin(pickup.bob * 3) * 0.05);
   }
-  for (const car of world.traffic) {
-    const drift = Math.sin(car.driftPhase + world.odometerM * 0.02) * car.driftAmp;
-    pushEntity(car.z, clamp(car.offset + drift, -0.85, 0.85), car.sprite, 0);
-  }
   // Gate / finish arches — centred over the road so the rider drives through them.
-  for (const m of world.markers) pushEntity(m.z, 0, m.sprite, 0);
+  // The crew stands outside the racing line, clear of through traffic.
+  if (!scene.hideRider) for (const m of world.markers) pushEntity(m.z, m.sprite.startsWith('finish-line-') ? 2.04 : 0, m.sprite, 0);
   // Static scenery, gathered from the WHOLE iterated window (not just the
   // road-drawn set) so trees/houses don't flicker as their segment flips in and
   // out of the road-polygon culling near hill crests. Each sits at its segment
@@ -834,23 +979,28 @@ export function renderScene(scene: Scene): void {
   for (let n = 0; n < ROAD.drawDistance; n += 1) {
     const seg = track.segments[(baseSegment.index + n) % track.segments.length];
     if (!seg.scenery.length) continue;
-    // Nothing grows inside a tunnel — and nothing BEYOND one is drawn either.
-    // Entities land on top of the road pass, so a cypress a hundred metres inside
-    // the bore would be painted straight over the tiles it is supposedly behind.
-    // (Traffic needs no such guard: cars are on the road, so they are inside the
-    // walls by construction.)
-    if (seg.overhead?.kind === 'tunnel') continue;
-    if (aperture && n >= aperture.fromN) continue;
     const p1 = seg.p1.screen;
     if (p1.scale <= 0 || seg.p1.screen.y <= seg.p2.screen.y) continue; // behind/degenerate
+    const fwd = (n-basePercent) * ROAD.segmentLength;
+    if (fwd <= 0 || fwd >= 390 * UNITS_PER_M) continue;
+    // Reserve sight lines for the columns, the crew and both sides of the
+    // timing arch. A trunk right next to a post can mask it almost entirely.
+    if (sceneryBlocked(seg, world.markers, track.length)) continue;
     for (const item of seg.scenery) {
       const sprite = resolveScenerySprite(item.name, scene.scenery, seg.index + (item.offset > 0 ? 0.5 : 0));
       if (!sprite) continue;
-      entities.push({ sx: p1.x, sy: p1.y, scale: p1.scale, clip: seg.clip, offset: item.offset, sprite, bobY: 0, fwd: n * ROAD.segmentLength, seed: seg.index * ROAD.segmentLength });
+      const side = item.offset < 0 ? terrain.left : terrain.right;
+      const offset = sceneryOffset(sprite, item.offset, side);
+      entities.push({ sx: p1.x, sy: p1.y, scale: p1.scale, clip: seg.clip, offset, sprite, bobY: 0, fwd, seed: seg.index * ROAD.segmentLength });
     }
   }
   entities.sort((a, b) => b.fwd - a.fwd);
-  for (const e of entities) drawEntity(ctx, width, store, e, scene.time);
+  let depth = pushMasks(ctx, masks);
+  for (const e of entities) {
+    depth = popMasks(ctx, masks, depth, e.fwd);
+    drawEntity(ctx, width, height, store, e, scene.time);
+  }
+  popMasks(ctx, masks, depth, -Infinity);
   // drawEntity no longer save/restores unconditionally, so the last sprite's
   // smoothing choice must not leak into the smoke/rider pass.
   ctx.imageSmoothingEnabled = true;
@@ -873,25 +1023,30 @@ export function renderScene(scene: Scene): void {
     if (scene.boost > 0 && scene.wipeout === 0) {
       drawBoostFlame(ctx, riderX, riderY, size, scene.time, scene.boost);
     }
+    if (scene.draft && scene.wipeout === 0) {
+      drawDraftGauge(ctx, riderX, riderY, size, cave, player.lean, scene.draft, scene.time, width / height);
+    }
     drawRider(ctx, store, {
       x: riderX,
       y: riderY,
       size,
       lean: player.lean,
+      hair: player.hair,
       yaw: player.yaw,
-      bob: Math.sin(scene.time * 26) * speedPct * 2.5,
+      bob: Math.sin(scene.time * 26) * speedPct * (cave ? .65 : 1.15),
       wipeout: scene.wipeout,
       spin: player.z * 0.03,
       speed: speedPct,
       time: scene.time,
       set: scene.heroSet,
+      livery: scene.livery,
     });
 
     // Speed rush: streaks raked out of the vanishing point. Always in turbo or a
     // slingshot, and building as a draft charges so the wake FEELS like something.
     const streak = Math.max(speedPct, scene.boost, scene.sling ?? 0, (scene.draft ?? 0) * 0.8);
     if (streak > 0.5 && scene.wipeout === 0 && !LOW_DETAIL) {
-      drawSpeedStreaks(ctx, width, height, width / 2 + xPan, horizon, streak, scene.time);
+      drawSpeedStreaks(ctx, width, height, width / 2 + xPan, horizon, streak, world.odometerM, scene.boost, scene.sling ?? 0);
     }
   }
 
@@ -900,8 +1055,7 @@ export function renderScene(scene: Scene): void {
   // Under cover: the light goes. Drawn over the finished scene rather than by
   // tinting every palette lookup — one multiply beats threading a light level
   // through the road, the scenery, the traffic and the rider. A cool cast, not
-  // just a dimmer, because concrete under a hillside is not merely a darker
-  // Amalfi Coast. The headlamp bloom keeps the bike itself readable in there.
+  // just a dimmer. The beam on the road stays behind the traffic.
   const enclosure = scene.enclosure ?? 0;
   if (enclosure > 0.01) {
     ctx.save();
@@ -914,13 +1068,7 @@ export function renderScene(scene: Scene): void {
     ctx.fillStyle = cave ? `rgba(150,118,86,${enclosure * 0.42})` : `rgba(96,112,140,${enclosure * 0.42})`;
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
-    const lamp = ctx.createRadialGradient(riderX, riderY - size * 0.35, 0, riderX, riderY - size * 0.35, size * 2.1);
-    lamp.addColorStop(0, `rgba(255,236,190,${enclosure * 0.3})`);
-    lamp.addColorStop(1, 'rgba(255,236,190,0)');
-    ctx.fillStyle = lamp;
-    ctx.fillRect(0, 0, width, height);
   }
-  drawLamps(ctx, lamps, scene.time);
 
   // Transform one finished blit, not every road polygon, sprite and text path.
   if (wobble > 0) {
@@ -928,7 +1076,7 @@ export function renderScene(scene: Scene): void {
     output.save();
     output.translate(outputWidth / 2, outputHeight / 2);
     output.rotate((Math.sin(t * 1.8) * 0.028 + Math.sin(t * 0.9 + 1.3) * 0.014) * wobble);
-    const overscan = 1 + 0.06 * wobble;
+    const overscan = 1 + 0.14 * wobble;
     const breathe = overscan * (1 + Math.sin(t * 1.3) * 0.02 * wobble);
     output.scale(breathe, overscan * (1 + Math.cos(t * 1.7) * 0.02 * wobble));
     output.translate(
@@ -1120,6 +1268,7 @@ function findAperture(track: Track, baseIndex: number, height: number): Aperture
   // same leak applies in reverse — the world beyond the exit would otherwise be
   // painted straight over the walls you are still between.
   if (here?.kind === 'tunnel' && baseIndex <= here.end) {
+    if (here.end - baseIndex >= ROAD.drawDistance) return null;
     const exit = segments[here.end % segments.length];
     return apertureAt(exit.p2.screen, height, here.end - baseIndex + 1);
   }
@@ -1293,10 +1442,11 @@ interface Lamp {
   kind: 'strip' | 'candle';
   /** Stable per-flame phase so every candle flickers to its own beat. */
   seed: number;
+  z: number;
 }
 
 function collectLamp(lamps: Lamp[], w: number, h: number, seg: Segment, tunnel: boolean): void {
-  if (seg.index % LAMP_SPACING !== 0) return;
+  if (seg.index % LAMP_SPACING !== 0 || seg.index === seg.overhead?.start) return;
   const p = seg.p1.screen;
   if (p.w <= 0) return;
   lamps.push({
@@ -1311,6 +1461,7 @@ function collectLamp(lamps: Lamp[], w: number, h: number, seg: Segment, tunnel: 
     tunnel,
     kind: 'strip',
     seed: seg.index,
+    z: seg.index * ROAD.segmentLength,
   });
 }
 
@@ -1332,24 +1483,22 @@ function collectCandles(lamps: Lamp[], w: number, h: number, seg: Segment): void
       tunnel: true,
       kind: 'candle',
       seed: seg.index * 7.3 + side * 1.7,
+      z: seg.index * ROAD.segmentLength,
     });
   }
 }
 
-/**
- * Paint the strip lights, additively, AFTER the darkness has been laid over the
- * scene — because a light is emissive and has no business being dimmed by the
- * gloom it is supposedly casting. Drawn under the multiply (as they first were)
- * the lamps came out as cold blue-grey slabs floating in the dark: the ambient
- * shade was tinting the one thing in the tunnel that is generating its own light.
- */
-function drawLamps(ctx: CanvasRenderingContext2D, lamps: readonly Lamp[], time = 0): void {
+/** Fittings are collected far to near, in road order. */
+function drawLamps(ctx: CanvasRenderingContext2D, lamps: readonly Lamp[], masks: StructureMask[],
+                   playerZ: number, length: number, time: number): void {
   if (!lamps.length) return;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   const glow = glowSprite('lampglow', '#ffde96', [[0, 1], [1, 0]]);
   const candleGlow = glowSprite('candleglow', '#ffb45a', [[0, 1], [1, 0]]);
+  let depth = pushMasks(ctx, masks);
   for (const lamp of lamps) {
+    depth = popMasks(ctx, masks, depth, signedForward(lamp.z, playerZ, length));
     if (lamp.kind === 'candle') {
       // A candle is a live flame: it breathes on its own beat, throws a warm
       // pool onto the rock, and reads as wax + wick + teardrop even small.
@@ -1378,6 +1527,7 @@ function drawLamps(ctx: CanvasRenderingContext2D, lamps: readonly Lamp[], time =
     ctx.fillStyle = `rgba(255,244,214,${lamp.tunnel ? 0.95 : 0.55})`;
     ctx.fillRect(lamp.x - lamp.w / 2, lamp.y - lamp.h / 2, lamp.w, lamp.h);
   }
+  popMasks(ctx, masks, depth, -Infinity);
   ctx.restore();
 }
 
@@ -1421,6 +1571,108 @@ function drawBridgeLegs(
   }
 }
 
+function portalHole(l: number, r: number, floor: number, roof: number, index: number, cave: boolean): Path2D {
+  const mouthW = r-l;
+  const openH = floor-roof;
+  const hole = new Path2D();
+  if (cave) {
+    const jag = (i: number): number => hash(index * 3.1 + i * 17.7) * mouthW * 0.055;
+    hole.moveTo(l, floor);
+    hole.lineTo(l + jag(1), floor - openH * 0.3);
+    hole.lineTo(l + jag(2) * 0.4, floor - openH * 0.55);
+    hole.lineTo(l + jag(3), floor - openH * 0.8);
+    hole.lineTo(l + mouthW * 0.22, roof + jag(4)); // arch shoulder
+    hole.lineTo(l + mouthW * 0.38, roof + jag(5) * 0.5);
+    hole.lineTo(l + mouthW * 0.55, roof + jag(6));
+    hole.lineTo(l + mouthW * 0.78, roof + jag(7) * 0.7);
+    hole.lineTo(r - jag(8), floor - openH * 0.78);
+    hole.lineTo(r - jag(9) * 0.4, floor - openH * 0.5);
+    hole.lineTo(r - jag(10), floor - openH * 0.26);
+    hole.lineTo(r, floor);
+    hole.closePath();
+  } else {
+    hole.moveTo(l, floor);
+    hole.lineTo(l, roof);
+    hole.lineTo(r, roof);
+    hole.lineTo(r, floor);
+    hole.closePath();
+  }
+  return hole;
+}
+
+// Each nearer solid constrains the image of every sprite beyond it. Clip once
+// per face for each far-to-near pass, then release as we pass that depth. Two
+// adjacent bridges and a cave entrance can all be in the same draw window.
+interface StructureMask {
+  fwd: number;
+  path: Path2D;
+}
+
+function pushMasks(ctx: CanvasRenderingContext2D, masks: StructureMask[]): number {
+  for (const mask of masks) {
+    ctx.save();
+    ctx.clip(mask.path, 'evenodd');
+  }
+  return masks.length;
+}
+
+function popMasks(ctx: CanvasRenderingContext2D, masks: StructureMask[], depth: number, fwd: number): number {
+  while (depth > 0 && fwd < masks[depth-1].fwd) {
+    ctx.restore();
+    depth--;
+  }
+  return depth;
+}
+
+function structureMasks(track: Track, base: number, z: number, width: number, height: number, cave: boolean): StructureMask[] {
+  const result: StructureMask[] = [];
+  // Negative masks retain the sky and the land on either side of a bridge.
+  const outside = () => {
+    const path = new Path2D();
+    path.rect(-width, -height, 3*width, 3*height);
+    return path;
+  };
+  for (const span of track.overheads) {
+    for (const entrance of [true, false]) {
+      const index = entrance ? span.start : span.end;
+      if ((index - base + track.segments.length) % track.segments.length >= ROAD.drawDistance) continue;
+      const seg = track.segments[index];
+      const p = entrance ? seg.p1.screen : seg.p2.screen;
+      const fwd = signedForward((index + (entrance ? 0 : 1))*ROAD.segmentLength, z, track.length);
+      if (fwd <= 0 || p.w <= 0) continue;
+      const l = p.x - p.w*WALL_X, r = p.x + p.w*WALL_X;
+      const roof = upFrom(p, ROOF_Y, height);
+      if (span.kind === 'tunnel') {
+        result.push({fwd, path: portalHole(l, r, p.y, roof, index, cave && entrance)});
+        continue;
+      }
+      // Trace the underside to the far pair of piers as well as the fascia.
+      const path = outside();
+      const legW = Math.max(3, p.w*.14);
+      const inset = p.w*.06;
+      path.rect(l+inset, roof, legW, p.y-roof);
+      path.rect(r-inset-legW, roof, legW, p.y-roof);
+      if (entrance) {
+        const deck = upFrom(p, ROOF_Y + DECK_THICK, height);
+        path.rect(l, deck, r-l, roof-deck);
+      }
+      result.push({fwd, path});
+      if (entrance && (span.end-base+track.segments.length)%track.segments.length < ROAD.drawDistance) {
+        const far = track.segments[span.end].p2.screen;
+        const y = upFrom(far, ROOF_Y, height);
+        const underside = outside();
+        underside.moveTo(l, roof);
+        underside.lineTo(r, roof);
+        underside.lineTo(far.x+far.w*WALL_X, y);
+        underside.lineTo(far.x-far.w*WALL_X, y);
+        underside.closePath();
+        result.push({fwd, path: underside});
+      }
+    }
+  }
+  return result.sort((a,b) => a.fwd-b.fwd);
+}
+
 /**
  * The mouth. A rock face across the whole frame with the bore's cross-section cut
  * out of it, so you drive INTO something rather than at a floating ceiling.
@@ -1436,6 +1688,7 @@ function drawPortal(
   overhead: NonNullable<Segment['overhead']>,
   palette: Palette,
   terrain: Terrain,
+  sponsor: HTMLCanvasElement | undefined,
   cave = false,
 ): void {
   const p = seg.p1.screen;
@@ -1445,6 +1698,13 @@ function drawPortal(
   const roof = upFrom(p, ROOF_Y, h);
   const deck = upFrom(p, ROOF_Y + DECK_THICK, h);
   const face = mix(cave ? terrain.cliffDark : '#4a5058', palette.fog, 0.25);
+
+  function fascia(midY: number, thickness: number): void {
+    if (!sponsor || thickness < 3 || midY + thickness < -h * ROLL_BLEED) return;
+    const size = Math.min(thickness * .8,(r-l)/14);
+    const span = Math.min(r-l,size * 16);
+    ctx.drawImage(sponsor, p.x-span/2, midY-size/2, span, size);
+  }
 
   if (overhead.kind === 'overpass') {
     // A bridge, not a hillside: the deck's front face on two proper piers. You
@@ -1477,6 +1737,7 @@ function drawPortal(
     ctx.fillRect(l, deck, r - l, lip);
     ctx.fillStyle = 'rgba(0,0,0,0.34)'; // shadow under the deck
     ctx.fillRect(l, roof - lip, r - l, lip);
+    fascia((deck+roof)/2,roof-deck);
     return;
   }
 
@@ -1515,29 +1776,7 @@ function drawPortal(
   facade.lineTo(oR - batter, topY);
   facade.lineTo(oR, p.y);
   facade.closePath();
-  const hole = new Path2D();
-  if (cave) {
-    const jag = (i: number): number => hash(seg.index * 3.1 + i * 17.7) * mouthW * 0.055;
-    hole.moveTo(l, p.y);
-    hole.lineTo(l + jag(1), p.y - openH * 0.3);
-    hole.lineTo(l + jag(2) * 0.4, p.y - openH * 0.55);
-    hole.lineTo(l + jag(3), p.y - openH * 0.8);
-    hole.lineTo(l + mouthW * 0.22, roof + jag(4)); // arch shoulder
-    hole.lineTo(l + mouthW * 0.38, roof + jag(5) * 0.5);
-    hole.lineTo(l + mouthW * 0.55, roof + jag(6));
-    hole.lineTo(l + mouthW * 0.78, roof + jag(7) * 0.7);
-    hole.lineTo(r - jag(8), p.y - openH * 0.78);
-    hole.lineTo(r - jag(9) * 0.4, p.y - openH * 0.5);
-    hole.lineTo(r - jag(10), p.y - openH * 0.26);
-    hole.lineTo(r, p.y);
-    hole.closePath();
-  } else {
-    hole.moveTo(l, p.y);
-    hole.lineTo(l, roof);
-    hole.lineTo(r, roof);
-    hole.lineTo(r, p.y);
-    hole.closePath();
-  }
+  const hole = portalHole(l, r, p.y, roof, seg.index, cave);
   facade.addPath(hole);
   ctx.fillStyle = base;
   ctx.fill(facade, 'evenodd');
@@ -1598,6 +1837,8 @@ function drawPortal(
     ctx.stroke(hole);
     return;
   }
+
+  fascia(topY + headH * .46,headH * .88);
 
   // Recessed reveal: a dark inner shadow just outside the opening + a bright
   // chamfer catching the light, so the mouth reads as a thick portal, not a
@@ -1717,43 +1958,6 @@ function drawSunFlare(
   ctx.restore();
 }
 
-/** Reflector posts every this many segments down each verge. */
-const POST_SPACING = ROAD.rumbleSegments * 3;
-
-/**
- * Marker posts standing off each verge. They are pure speed-reading: evenly
- * spaced verticals streaming past at the road's edge give the eye a metronome
- * that flat tarmac and fog cannot, and the faster you go the harder they strobe.
- * Every other pair carries a red reflector, so they read at distance too.
- */
-function drawPosts(ctx: CanvasRenderingContext2D, seg: Segment, fade: number): void {
-  const p = seg.p1.screen;
-  if (p.w <= 0 || fade <= 0.02) return;
-  // Sized in ROAD-WIDTHS, so projection scales them for free: a post right under
-  // the camera is enormous, but it is also several screen-widths off to the side,
-  // so it simply never enters frame. The ones you see are at a sane depth.
-  const stand = p.w * 1.22; // just outside the rumble strip
-  const height = p.w * 0.16;
-  const thick = Math.max(1, p.w * 0.022);
-  const reflector = Math.floor(seg.index / POST_SPACING) % 2 === 0;
-  ctx.globalAlpha = fade;
-  for (const side of [-1, 1] as const) {
-    const px = p.x + side * stand;
-    ctx.fillStyle = '#e8eef2';
-    ctx.fillRect(px - thick / 2, p.y - height, thick, height);
-    if (reflector) {
-      ctx.fillStyle = side < 0 ? '#ff5d78' : '#ffd76b';
-      ctx.fillRect(px - thick, p.y - height, thick * 2, Math.max(1, height * 0.28));
-    }
-  }
-  ctx.globalAlpha = 1;
-}
-
-// How far out (in road-widths) the flat verge runs before the terrain takes
-// over. Beyond the tree/sign/billboard prop band (which reaches ~2.5), so props
-// sit on the verge and never float over water or thin air.
-const VERGE = 3.1;
-
 function shade(hex: string, amount: number): string {
   const [r, g, b] = hexToRgb(hex);
   const f = 1 + amount;
@@ -1800,8 +2004,8 @@ function resolveGroundTiles(ctx: CanvasRenderingContext2D, palette: Palette, ter
       groundPattern(ctx, palette.ground, palette.grassDark, palette.rumbleDark, true),
     ],
     tarmac: [
-      groundPattern(ctx, 'tarmac', palette.roadLight, '', false),
-      groundPattern(ctx, 'tarmac', palette.roadDark, '', true),
+      groundPattern(ctx, 'tarmac', mixHex(palette.roadDark,palette.roadLight,.42)),
+      groundPattern(ctx, 'tarmac', mixHex(palette.roadDark,palette.roadLight,.30)),
     ],
     rock: [
       groundPattern(ctx, 'rock', terrain.cliffLight, '', false),
@@ -1824,15 +2028,15 @@ function resolveGroundTiles(ctx: CanvasRenderingContext2D, palette: Palette, ter
  *  - `rows`: texture rows per segment (scales vertical texel to match).
  *  - `strength`: how loudly the texture reads over the flat band colour. */
 const TILE_STYLE: Record<TileKind, { tint: 'palette' | 'natural'; texels: number; rows: number; strength: number }> = {
-  grass: { tint: 'palette', texels: 48, rows: 3, strength: 0.8 },
-  sand: { tint: 'palette', texels: 48, rows: 3, strength: 0.7 },
+  grass: { tint: 'palette', texels: 132, rows: 9, strength: 0.48 },
+  sand: { tint: 'palette', texels: 108, rows: 7, strength: 0.46 },
   snow: { tint: 'palette', texels: 48, rows: 3, strength: 0.55 },
   salt: { tint: 'palette', texels: 48, rows: 3, strength: 0.55 },
   leaves: { tint: 'natural', texels: 48, rows: 3, strength: 0.95 },
   ash: { tint: 'natural', texels: 48, rows: 3, strength: 0.9 },
   asphalt: { tint: 'palette', texels: 64, rows: 4, strength: 0.6 },
   rock: { tint: 'palette', texels: 56, rows: 3, strength: 0.65 },
-  tarmac: { tint: 'palette', texels: 96, rows: 6, strength: 0.16 },
+  tarmac: { tint: 'palette', texels: 256 * ROAD.lanes / 2, rows: 21, strength: 0.22 },
   water: { tint: 'natural', texels: 64, rows: 4, strength: 0.8 },
 };
 
@@ -1855,6 +2059,14 @@ function groundMatrix(seg: Segment, level: GroundTileLevel, kind: TileKind): DOM
   PAT_MAT.d = -rowT * level.k;
   PAT_MAT.e = p1.x;
   PAT_MAT.f = p1.y + (((seg.index * style.rows) / level.k) % level.h) * rowT * level.k;
+  if (kind === 'tarmac') {
+    // Centre the worn strip on the local lane tangent. Halfway through
+    // this band the tile spans exactly one lane at the mean road width.
+    const p2 = seg.p2.screen;
+    PAT_MAT.a = Math.max(.5,(p1.w+p2.w)*.5*level.k/style.texels);
+    PAT_MAT.c = (p2.x-p1.x)*level.k/style.rows;
+    PAT_MAT.e -= ((seg.index*style.rows/level.k) % level.h)*PAT_MAT.c;
+  }
   return PAT_MAT;
 }
 
@@ -1927,11 +2139,20 @@ function groundPattern(ctx: CanvasRenderingContext2D, kind: TileKind, base: stri
           c.fillRect(0, 0, cv.width, cv.height);
           c.globalAlpha = 1;
         }
-        if (dark) {
+        if (kind === 'tarmac') {
+          // Bake rubber scuffing and the lighter aggregate between wheel
+          // paths into the existing mip chain. No extra per-segment blits.
+          const wear = c.createLinearGradient(0,0,cv.width,0);
+          for (const [x, colour] of [[0,'#fff5d213'],[.09,'#fff6ed04'],[.21,'#13132319'],
+            [.29,'#1513221e'],[.46,'#29223404'],[.54,'#29223404'],[.71,'#1513221e'],
+            [.79,'#13132319'],[.91,'#fff6ed04'],[1,'#fff5d213']] as const) wear.addColorStop(x,colour);
+          c.fillStyle = wear;
+          c.fillRect(0,0,cv.width,cv.height);
+        } else if (dark) {
           // The light/dark segment banding lives in the base colour's
           // luminance, which the palette swap discards — put it back.
           c.globalCompositeOperation = 'multiply';
-          c.fillStyle = 'rgba(14,16,26,0.12)';
+          c.fillStyle = 'rgba(14,16,26,.08)';
           c.fillRect(0, 0, cv.width, cv.height);
           c.globalCompositeOperation = 'source-over';
         }
@@ -2241,7 +2462,7 @@ function boreShadeColour(enclosure: number, cave: boolean): string {
   return `rgb(${Math.round(a[0] + (b[0] - a[0]) * e)},${Math.round(a[1] + (b[1] - a[1]) * e)},${Math.round(a[2] + (b[2] - a[2]) * e)})`;
 }
 
-function renderSegment(ctx: CanvasRenderingContext2D, width: number, height: number, seg: Segment, fogT: number, palette: Palette, lamps: Lamp[], terrain: Terrain, time: number, tiles: GroundTiles, cave = false, boreShade = '', boost = 0): void {
+function renderSegment(ctx: CanvasRenderingContext2D, width: number, height: number, seg: Segment, fogT: number, palette: Palette, lamps: Lamp[], terrain: Terrain, time: number, tiles: GroundTiles, sponsor: HTMLCanvasElement | undefined, cave = false, boreShade = '', boost = 0): void {
   const p1 = seg.p1.screen;
   const p2 = seg.p2.screen;
   const dark = seg.color === 'dark';
@@ -2286,7 +2507,10 @@ function renderSegment(ctx: CanvasRenderingContext2D, width: number, height: num
   const r2 = rumbleWidth(p2.w);
   polygon(ctx, p1.x - p1.w - r1, p1.y, p1.x - p1.w, p1.y, p2.x - p2.w, p2.y, p2.x - p2.w - r2, p2.y, rumble);
   polygon(ctx, p1.x + p1.w + r1, p1.y, p1.x + p1.w, p1.y, p2.x + p2.w, p2.y, p2.x + p2.w + r2, p2.y, rumble);
-  polygon(ctx, p1.x - p1.w, p1.y, p1.x + p1.w, p1.y, p2.x + p2.w, p2.y, p2.x - p2.w, p2.y, road);
+  // The slab painted under this segment can otherwise show through the
+  // antialiased join, especially where Alpine snow meets dark asphalt.
+  const farY = p2.y - Math.min(1, (p1.y - p2.y) * 0.2);
+  polygon(ctx, p1.x - p1.w, p1.y, p1.x + p1.w, p1.y, p2.x + p2.w, farY, p2.x - p2.w, farY, road);
   if (textured && p1.w >= 8) {
     // Asphalt wears the same chunky texels as the ground; lane paint goes on
     // over the top so the markings stay crisp. Below ~16px of road there is
@@ -2339,7 +2563,7 @@ function renderSegment(ctx: CanvasRenderingContext2D, width: number, height: num
   const fog = 1 / Math.exp((fogT * fogT * ROAD.fogDensity));
   // Posts sit on the tarmac (so the fog washes over them like everything else)
   // but are hidden in the far haze, where they would only shimmer.
-  if (seg.index % POST_SPACING === 0) drawPosts(ctx, seg, fog);
+  if (!tunnelSeg && seg.index % POST_SPACING === 0) drawPosts(ctx, seg, fog, palette.ground, cave);
 
   // Overhead structure, over this segment's tarmac and sky. Order is everything
   // here: the bore for every segment inside the span, and then — on the entrance
@@ -2391,7 +2615,7 @@ function renderSegment(ctx: CanvasRenderingContext2D, width: number, height: num
     // A cave is lit by candles down both walls; a road tunnel by strip lights.
     if (cave && overhead.kind === 'tunnel') collectCandles(lamps, width, height, seg);
     else collectLamp(lamps, width, height, seg, overhead.kind === 'tunnel');
-    if (seg.index === overhead.start) drawPortal(ctx, height, seg, overhead, palette, terrain, cave);
+    if (seg.index === overhead.start) drawPortal(ctx, height, seg, overhead, palette, terrain, sponsor, cave);
   }
 
   // distance fog
@@ -2403,21 +2627,219 @@ function renderSegment(ctx: CanvasRenderingContext2D, width: number, height: num
   }
 }
 
+// Six samples of the axle centre and half-track, reused for both ribbons.
+const trail = new Float32Array(6*3);
+
+/** Follow the tyre contact points back along the projected road. Fade each
+ * strip into the surface, clipping at crests and keeping it below traffic. */
+function drawTracks(ctx: CanvasRenderingContext2D, width: number, track: Track, player: Player,
+  e: EntityDraw, car: Car): void {
+  if (e.sy > e.clip || car.speed < 400) return;
+  const load = tyreLoad(car, e.curve ?? 0);
+  const loose = e.ground === 'snow' || e.ground === 'salt' || e.ground === 'sand' || e.ground === 'ash';
+  const strength = loose ? .13 + .18*load : Math.max(0, load - .51)*.57;
+  const length = Math.min((4 + 5*load)*UNITS_PER_M, e.fwd - RIDER_FWD*.78, (car.travelM ?? 0)*UNITS_PER_M);
+  if (strength < .02 || length <= 0) return;
+  const road = ROAD.roadWidth * width * .5;
+  const axle = spriteWorldWidth(car.sprite) * trackHalfWidth(car.sprite);
+  const halfTread = .5 * treadWidth(car.sprite) / trackHalfWidth(car.sprite);
+  trail[0] = e.sx + e.scale * road * e.offset;
+  trail[1] = e.sy;
+  trail[2] = e.scale * road * axle;
+  let end = 0;
+  for (let i=1; i<=5; ++i) {
+    const behind = i * length / 5;
+    const z = wrap(player.z + e.fwd - behind, track.length);
+    const seg = findSegment(track,z);
+    const a = seg.p1.screen, b = seg.p2.screen;
+    const t = (z % ROAD.segmentLength) / ROAD.segmentLength;
+    const nextY = lerp(a.y,b.y,t);
+    if (nextY > seg.clip || nextY < trail[end+1]) break;
+    const lane = lerp(a.scale,b.scale,t) * road;
+    end += 3;
+    trail[end] = lerp(a.x,b.x,t) + lane * lanePosition(car,-behind/UNITS_PER_M);
+    trail[end+1] = nextY;
+    trail[end+2] = lane * axle;
+  }
+  if (!end || trail[end+1] - e.sy < 1) return;
+  // One continuous fill avoids dark dots where round stroke caps overlap.
+  const fade = ctx.createLinearGradient(0,e.sy,0,trail[end+1]);
+  fade.addColorStop(0, '#111728');
+  fade.addColorStop(1, '#11172800');
+  ctx.save();
+  ctx.fillStyle = fade;
+  ctx.globalAlpha = strength;
+  ctx.beginPath();
+  for (const side of [-1,1]) {
+    ctx.moveTo(trail[0]+trail[2]*(side-halfTread), trail[1]);
+    for (let j=3; j<=end; j+=3) ctx.lineTo(trail[j]+trail[j+2]*(side-halfTread), trail[j+1]);
+    for (let j=end; j>=0; j-=3) ctx.lineTo(trail[j]+trail[j+2]*(side+halfTread), trail[j+1]);
+    ctx.closePath();
+  }
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Trace the two edges of the actual slipstream along the projected tarmac.
+ * A car over a crest cannot advertise a wake through the hill. */
+const WAKE_DASH = [18, 10];
+function drawWake(
+  ctx: CanvasRenderingContext2D, width: number, track: Track, player: Player,
+  car: EntityDraw, halfWidth: number, time: number,
+): void {
+  if (car.sy > car.clip) return;
+  const depth = car.fwd - HIT_NOSE;
+  const active = depth < DRAFT_RANGE && Math.abs(car.offset - player.x) <= halfWidth && player.speed > player.maxSpeed * 0.6;
+  const fade = clamp((1.6 - depth / DRAFT_RANGE) / 0.6, 0, 1);
+  const length = Math.min(DRAFT_RANGE, car.fwd - RIDER_FWD * 0.94);
+  ctx.save();
+  ctx.beginPath();
+  for (let side = -1; side <= 1; side += 2) {
+    const lane = (car.offset + side * halfWidth) * ROAD.roadWidth * width * 0.5;
+    ctx.moveTo(car.sx + lane * car.scale, car.sy);
+    for (let i = 1; i <= 8; i++) {
+      const z = wrap(player.z + car.fwd - length * i / 8, track.length);
+      const seg = findSegment(track, z);
+      const a = seg.p1.screen;
+      const b = seg.p2.screen;
+      const t = (z % ROAD.segmentLength) / ROAD.segmentLength;
+      const y = lerp(a.y, b.y, t);
+      if (y > seg.clip) break;
+      ctx.lineTo(lerp(a.x, b.x, t) + lane * lerp(a.scale, b.scale, t), y);
+    }
+  }
+  const scale = Math.max(1, Math.min(2, width / 920));
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = fade * (active ? 0.72 : 0.32);
+  ctx.lineWidth = 4 * scale;
+  ctx.strokeStyle = active ? '#27c9fc' : '#9eeeff';
+  ctx.stroke();
+  ctx.lineWidth = 1.6 * scale;
+  ctx.strokeStyle = '#e4ffff';
+  WAKE_DASH[0] = 18 * scale;
+  WAKE_DASH[1] = 10 * scale;
+  ctx.setLineDash(WAKE_DASH);
+  ctx.lineDashOffset = -time * 86 * scale;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Twin charge arcs leave the road ahead and the rider's silhouette clear.
+ * At the release threshold they turn gold and point out of the wake. */
+function drawDraftGauge(
+  ctx: CanvasRenderingContext2D, x: number, y: number, size: number, cart: boolean, lean: number, charge: number, time: number, aspect: number,
+): void {
+  const ready = charge >= SLING_MIN_CHARGE;
+  // In portrait the touch paddles flank the wheels. Frame the shoulders
+  // higher up, keeping the release arrows between the two HUD panels.
+  const radius = size * (aspect < 1 ? (cart ? 0.42 : 0.32) : (cart ? 0.62 : 0.37 + 0.14 * Math.abs(lean)));
+  const lift = aspect < 0.5 ? (cart ? 0.51 : 0.87) : aspect < 1 ? 0.65 : 0.32;
+  const arc = Math.PI * 0.48;
+  ctx.save();
+  ctx.translate(x, y - size * lift);
+  ctx.lineCap = ctx.lineJoin = 'round';
+  for (let side = 1; side >= -1; side -= 2) {
+    ctx.scale(side, 1);
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, -arc / 2, arc / 2);
+    ctx.lineWidth = Math.max(5, size * 0.046);
+    ctx.strokeStyle = '#092031ce';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, arc / 2, arc / 2 - arc * charge, true);
+    ctx.lineWidth *= 0.55;
+    ctx.strokeStyle = ready ? '#ffda57' : '#54f2ff';
+    ctx.stroke();
+    if (ready) {
+      const push = radius + size * (0.07 + 0.018 * Math.sin(time * 9));
+      ctx.beginPath();
+      ctx.moveTo(push, -size * 0.06);
+      ctx.lineTo(push + size * 0.05, 0);
+      ctx.lineTo(push, size * 0.06);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// Trunk coordinates within the trimmed art, measured at ground level. The
+// leaning coconut and maple would miss their collision masks if centred.
+const TREE_BASE: Record<string, number> = {
+  'prop-palm': .5, 'prop-coconut': .22, 'prop-cypress': .52, 'prop-stonepine': .42,
+  'prop-fir': .52, 'prop-blossom': .4, 'prop-maple': .29, 'prop-deadtree': .47,
+};
+const treeShadows = new WeakMap<SpriteImage, HTMLCanvasElement>();
+const CONTACT = [[0,.62],[.45,.4],[1,0]] as const;
+const ROSE_LIGHT = [[0,1],[.4,.74],[.73,.26],[1,0]] as const;
+
+// Use the actual branch silhouette, flattened on the verge and cast away
+// from the sun. Each species needs just one small, reusable shadow texture.
+function treeShadow(image: SpriteImage, anchor: number): HTMLCanvasElement {
+  const cached = treeShadows.get(image);
+  if (cached) return cached;
+  const cv = document.createElement('canvas');
+  cv.width = 192;
+  cv.height = 40;
+  const c = cv.getContext('2d')!;
+  c.setTransform(86/image.w, 0, 99/image.h, -36/image.h, 86*(1-anchor), 38);
+  c.drawImage(image.canvas, 0, 0);
+  c.resetTransform();
+  c.globalCompositeOperation = 'source-in';
+  c.fillStyle = 'rgba(3,25,46,.34)';
+  c.fillRect(0,0,192,40);
+  treeShadows.set(image,cv);
+  return cv;
+}
+
+let stripe: HTMLCanvasElement | undefined;
+function timingLine(ctx: CanvasRenderingContext2D, cx: number, y: number, w: number): void {
+  if (!stripe) {
+    stripe = document.createElement('canvas');
+    stripe.width = 336;
+    stripe.height = 24;
+    const c = stripe.getContext('2d')!;
+    c.fillStyle = '#fff6d9';
+    c.fillRect(0,0,336,24);
+    c.fillStyle = '#142334';
+    for (let i=0; i<28; i++) c.fillRect(i*12, (i%2)*12, 12,12);
+  }
+  const h = Math.max(1,w*.021);
+  ctx.drawImage(stripe, cx - w*.37, y-h, w*.74,h);
+}
+
 function needsContactShadow(sprite: string): boolean {
-  return sprite.startsWith('car-') || sprite.startsWith('scooter-') || sprite.startsWith('pickup-')
+  return sprite.startsWith('pickup-')
     || sprite === 'rose' || sprite.startsWith('dino-') || sprite === 'mammoth';
 }
 
-function drawEntity(ctx: CanvasRenderingContext2D, width: number, store: SpriteStore, e: EntityDraw, time: number): void {
-  const sprite = store.get(e.sprite);
+function drawEntity(ctx: CanvasRenderingContext2D, width: number, height: number, store: SpriteStore, e: EntityDraw, time: number): void {
+  let sprite = store.get(e.sprite);
   if (!sprite) return;
   if (e.scale <= 0) return;
-  const worldW = spriteWorldWidth(e.sprite);
-  const destW = e.scale * worldW * ROAD.roadWidth * (width / 2);
+  const anchor = TREE_BASE[e.sprite];
+  const tree = anchor !== undefined;
+  const rose = e.sprite === 'rose';
+  const car = e.sprite.startsWith('car-') || e.sprite === 'scooter-rival';
+  const arch = e.sprite === 'prop-gate' || e.sprite === 'prop-finish';
+  const cx = e.sx + e.scale * e.offset * ROAD.roadWidth * (width / 2);
+  const span = e.scale * spriteWorldWidth(e.sprite) * ROAD.roadWidth * (width / 2);
+  // Vary height and crown spread consistently for a physical slot. The tyre
+  // line, trunk position and timing line still use the road's projection.
+  let destW = e.ghostLean === undefined && e.sprite !== 'scooter-rival' ? span
+    : e.scale / RIDER_SCALE * riderSize(width, height) * (sprite.w / sprite.h);
+  if (tree) destW *= .85 + .32 * hash(e.seed + 1.5);
+  // The flower is the first target. Give it a readable silhouette for the
+  // last two seconds even on a narrow phone, fading in from the horizon.
+  if (rose) destW = Math.max(destW, Math.hypot(width,height) * .034 * clamp((280-e.fwd/UNITS_PER_M)/136,0,1));
   if (destW < 1) return;
-  const destH = destW * (sprite.h / sprite.w);
-  const destX = e.sx + e.scale * e.offset * ROAD.roadWidth * (width / 2) - destW / 2;
-  const destY = e.sy - destH + e.bobY * destH * -6;
+  const destH = destW * (sprite.h / sprite.w) * (tree ? .99 + hash(e.seed+.23)*.32 : 1);
+  const destX = cx - destW * (anchor ?? .5);
+  // The full period of the bob must clear the projected contact plane.
+  const lift = rose || e.sprite.startsWith('pickup-') ? pickupLift(e.bobY) : 0;
+  const destY = e.sy - destH * (1 + lift);
+  // Include the length of passing cars, cast shadows and camera bank.
+  const bleed = width * ROLL_BLEED + destW * (tree || car ? 1.6 : .4);
+  if (destX > width + bleed || destX + destW < -bleed) return;
 
   // The clip exists solely so a hill crest can occlude the sprite's lower half —
   // but a save/clip/restore per sprite is real raster state churn, and MOST
@@ -2426,7 +2848,7 @@ function drawEntity(ctx: CanvasRenderingContext2D, width: number, store: SpriteS
   // when that box actually crosses the line; skip entirely when it's all under.
   const clipY = Math.max(0, e.clip);
   const paintTop = destY - destH * 0.35; // pickup glow reaches above the sprite
-  const paintBottom = Math.max(destY + destH * 1.35, e.sy + Math.max(1.5, destW * 0.07));
+  const paintBottom = tree ? e.sy : Math.max(destY + destH * 1.35, e.sy + Math.max(1.5, destW * 0.12));
   if (paintTop >= clipY) return; // fully hidden behind a crest
   const needsClip = paintBottom > clipY;
   if (needsClip) {
@@ -2440,10 +2862,35 @@ function drawEntity(ctx: CanvasRenderingContext2D, width: number, store: SpriteS
   // without the old unconditional save/restore the previous sprite's choice
   // would otherwise still be live while the halo draws.
   ctx.imageSmoothingEnabled = !e.sprite.startsWith('prop-chevron-');
-  // Rainbow halo behind every pickup: cycles hue over time and pulses, so the
-  // pills/treats shimmer and can never be mistaken for a beast or a hazard (the
-  // charging raptor used to read as a pickup on a small screen). A per-pickup
-  // phase (from its road position) staggers the colours so they aren't in unison.
+  if (tree || e.sprite === 'prop-villa' || e.sprite === 'prop-terrace' || e.sprite === 'prop-flowers' || e.sprite === 'prop-beachhut') {
+    const range = e.fwd / UNITS_PER_M;
+    if (tree && range < 115 && !LOW_DETAIL) {
+      const shadow = treeShadow(sprite, anchor);
+      const sw = destW * 2.2;
+      const sh = Math.min(destH * .115, destW*.25);
+      ctx.globalAlpha = clamp((115-range)/42,0,1);
+      ctx.drawImage(shadow, cx - (99+86*anchor)*sw/192, e.sy-sh*.95, sw, sh);
+      ctx.globalAlpha = 1;
+    }
+    if (range < 130) {
+      const occlusion = glowSprite('trunk', '#041429', CONTACT);
+      const radius = destW * (tree ? .39 : .76);
+      if (occlusion) ctx.drawImage(occlusion, cx-radius, e.sy-radius*.17, radius*2, radius*.29);
+    }
+    // Atmospheric perspective. Thin out the dense line of trees before
+    // the far clipping plane, without touching the outline of any vehicle.
+    ctx.globalAlpha = 1 - clamp((range-100)/290,0,1);
+    const level = destH < 92 ? sprite.small : destH < 230 ? sprite.medium : undefined;
+    ctx.drawImage(level ?? sprite.canvas, destX,destY,destW,destH);
+    ctx.globalAlpha = 1;
+    if (needsClip) ctx.restore();
+    return;
+  }
+  if (arch) timingLine(ctx, cx, e.sy, destW);
+  if (rose) {
+    const halo = glowSprite('rose-light','#ffd577',ROSE_LIGHT);
+    if (halo) ctx.drawImage(halo,cx-destW, destY+destH*.33-destW, destW*2,destW*2);
+  }
   if (e.sprite.startsWith('pickup-')) {
     // Phase from the pickup's FIXED world position (seed), not its shrinking
     // distance-ahead — otherwise the animation rate scaled with your speed and
@@ -2464,9 +2911,7 @@ function drawEntity(ctx: CanvasRenderingContext2D, width: number, store: SpriteS
       ctx.globalAlpha = 1;
     }
   }
-  // Soft contact shadow under cars and pickups grounds them on the tarmac —
-  // without it billboards read as floating cardboard. Scenery skips it (props
-  // sit on painted verge and bake their own grounding).
+  // Cars have their own perspective shadows.
   if (needsContactShadow(e.sprite)) {
     ctx.globalAlpha = 0.26;
     ctx.fillStyle = '#08131a';
@@ -2475,7 +2920,38 @@ function drawEntity(ctx: CanvasRenderingContext2D, width: number, store: SpriteS
     ctx.fill();
     ctx.globalAlpha = 1;
   }
-  ctx.drawImage(sprite.canvas, destX, destY, destW, destH);
+  if (car) {
+    // Traffic on the far side of a bend must disappear into the same
+    // haze as its strip of tarmac, before the road merges with the sea.
+    ctx.globalAlpha = 1 - clamp((e.fwd/UNITS_PER_M - 145)/215, 0, 1);
+    if (e.car?.rival) ctx.globalAlpha *= clamp(((e.fwd-RIDER_FWD)/UNITS_PER_M + 4)/1.7, 0, 1);
+    drawTraffic(ctx, sprite, cx, e.sy, destW, e.heading ?? 0, e.rivalColour, e.car, e.curve, e.ground, !LOW_DETAIL);
+    ctx.globalAlpha = 1;
+  } else if (e.car && sprite.views?.length === 8) {
+    // A creature's feet move independently of its mass. Anchor every pose
+    // to the same origin, including the airborne portion of a stride.
+    const pose = sprite.views[strideFrame(e.car)];
+    const scale = destW / sprite.w;
+    ctx.globalAlpha = 1 - clamp((e.fwd/UNITS_PER_M - 145)/215, 0, 1);
+    ctx.drawImage(pose.canvas, cx - pose.axleX!*scale, e.sy - pose.axleY!*scale, pose.w*scale, pose.h*scale);
+    ctx.globalAlpha = 1;
+  } else if (e.ghostLean !== undefined) {
+    const factor = destH / sprite.h;
+    sprite = painted(sprite.views?.[leanPose(e.ghostLean)] ?? sprite, 'ghost', '#67ffe2');
+    const cart = e.sprite.startsWith('caveman');
+    ctx.save();
+    ctx.translate(destX + destW / 2, e.sy);
+    if (!cart) ctx.rotate(leanCorrection(e.ghostLean));
+    ctx.globalAlpha = .64 * (e.ghostOpacity ?? 1);
+    ctx.drawImage(sprite.canvas, -(sprite.axleX ?? sprite.w/2)*factor, -(sprite.axleY ?? sprite.h)*factor,
+      sprite.w*factor, sprite.h*factor);
+    if (!cart) drawHair(ctx, store, sprite, factor, e.ghostLean, 1, time, -e.ghostLean, true);
+    ctx.restore();
+  } else {
+    if (!arch) ctx.globalAlpha = 1 - clamp((e.fwd/UNITS_PER_M - 180)/210, 0, 1);
+    ctx.drawImage(sprite.canvas, destX, destY, destW, destH);
+    ctx.globalAlpha = 1;
+  }
   if (needsClip) ctx.restore();
 }
 
@@ -2488,6 +2964,10 @@ function drawEntity(ctx: CanvasRenderingContext2D, width: number, store: SpriteS
  * relationship to the perspective they were drawn over.
  */
 const STREAK_COUNT = 26;
+const STREAKS = Array.from({ length: STREAK_COUNT }, (_, i) => {
+  const angle = i / STREAK_COUNT * Math.PI * 2 + hash(i) * 0.4;
+  return { x: Math.cos(angle), y: Math.sin(angle), phase: hash(i * 7.3) };
+}).filter(ray => Math.abs(ray.x) >= 0.25);
 
 function drawSpeedStreaks(
   ctx: CanvasRenderingContext2D,
@@ -2496,31 +2976,28 @@ function drawSpeedStreaks(
   vanishX: number,
   vanishY: number,
   speedPct: number,
-  time: number,
+  metres: number,
+  boost: number,
+  sling: number,
 ): void {
   const reach = Math.hypot(width, height) * 0.75;
+  const rush = Math.max(boost, sling);
+  const accent = sling > boost ? '#64f6ff' : '#ffba56';
   ctx.save();
   ctx.lineCap = 'round';
-  for (let i = 0; i < STREAK_COUNT; i += 1) {
-    // A fixed fan of angles, biased away from dead-ahead so the streaks frame the
-    // road rather than scribbling over the bit you are trying to look at.
-    const angle = (i / STREAK_COUNT) * Math.PI * 2 + hash(i) * 0.4;
-    const spin = Math.abs(Math.cos(angle)); // 0 straight up/down, 1 out to the sides
-    if (spin < 0.25) continue;
-    // Each streak's flight, cycled and offset so the fan never pulses in unison.
-    const p = (time * (0.8 + speedPct * 1.9) + hash(i * 7.3)) % 1;
-    // Quadratic ease: slow near the vanishing point, tearing past at the edges —
-    // the same acceleration real scenery has as it comes at you.
-    const near = p * p * reach * (0.35 + speedPct * 0.65);
-    const len = (12 + speedPct * 90) * (0.35 + p);
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    ctx.globalAlpha = 0.5 * speedPct * Math.sin(p * Math.PI) * spin;
-    ctx.lineWidth = 1 + speedPct * 2.2 * p;
-    ctx.strokeStyle = '#ffffff';
+  for (let i = 0; i < STREAKS.length; i++) {
+    const ray = STREAKS[i];
+    // Travel with the road. Multiplying the entire elapsed time by the
+    // instantaneous speed made the streaks scramble under braking or turbo.
+    const p = (metres / 36 + ray.phase) % 1;
+    const near = (0.12 + p * p * 0.78) * reach;
+    const len = (0.05 + speedPct * 0.052 + rush * 0.11) * reach * (0.35 + p);
+    ctx.globalAlpha = (0.34 + 0.36 * rush) * speedPct * Math.sin(p * Math.PI) * Math.abs(ray.x);
+    ctx.lineWidth = 1 + (speedPct * 2.2 + rush * 1.5) * p;
+    ctx.strokeStyle = rush > 0.1 && i % 3 === 0 ? accent : '#ffffff';
     ctx.beginPath();
-    ctx.moveTo(vanishX + cos * near, vanishY + sin * near);
-    ctx.lineTo(vanishX + cos * (near + len), vanishY + sin * (near + len));
+    ctx.moveTo(vanishX + ray.x * near, vanishY + ray.y * near);
+    ctx.lineTo(vanishX + ray.x * (near + len), vanishY + ray.y * (near + len));
     ctx.stroke();
   }
   ctx.restore();

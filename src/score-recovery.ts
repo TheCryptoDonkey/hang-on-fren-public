@@ -39,7 +39,7 @@ function parseReceipt(value: unknown): PendingPersonalScore | null {
     options.playerName = input.playerName;
   }
   if (input.tour !== undefined) {
-    if (!['grand', 'world', 'stone'].includes(input.tour)) return null;
+    if (!['grand', 'world', 'stone', 'daily'].includes(input.tour)) return null;
     options.tour = input.tour;
   }
   for (const field of ['btcBlock', 'btcUsdCents'] as const) {

@@ -4,8 +4,8 @@
 // planting an impossible score on the board. Kept pure and node-free so it can
 // be unit-tested with the rest of the suite.
 
-import { GAME_ID, POINTS_PER_DRIFT_SECOND } from '../src/scoring.js';
-import { FINISH_M, STONE_LEVELS } from '../src/stages.js';
+import { GAME_ID, POINTS_PER_DRIFT_SECOND, MAX_STREAK_BONUS, PILL_INTERVAL, PILL_POINTS, PILL_TRAIL, type ScoreTour } from '../src/scoring.js';
+import { FINISH_M, LEVELS, STAGE_M, STONE_LEVELS, WORLD_LEVELS } from '../src/stages.js';
 import { BEER_SPEED_MUL, BOOST_SPEED_MUL, PLAYER_BASE_TOP_SPEED, SLING_SPEED_MUL, UNITS_PER_M } from '../src/road.js';
 import { MODES } from '../src/difficulty.js';
 import { MAX_FLOW_MULTIPLIER } from '../src/flow.js';
@@ -95,12 +95,8 @@ export interface ClaimInput {
   drifts?: number;
   level: number;
   ended_by: 'time' | 'finish';
-  /**
-   * Which tour the run rode. OPTIONAL (older clients omit it → 'grand'). The
-   * secret 'stone' tour publishes with a `tour` tag and scores into its own
-   * addressable namespace (scoreLevelKey), so it never replaces a road score.
-   */
-  tour?: 'grand' | 'world' | 'stone';
+  /** Older clients omit the tour and score on the Grand Tour. */
+  tour?: ScoreTour;
   player_name?: string;
   player_mode?: 'guest' | 'nostr';
   /** Bitcoin chain tip at run end — flavour, dropped (not refused) if implausible. */
@@ -113,7 +109,7 @@ export type ParseResult =
   | { ok: true; claim: ClaimInput }
   | { ok: false; status: 400 | 422; error: string; detail?: string };
 
-export function parseClaim(body: unknown, now = Date.now()): ParseResult {
+export function parseClaim(body: unknown, now = Date.now(), legacyWorld = false): ParseResult {
   if (!body || typeof body !== 'object') return { ok: false, status: 400, error: 'invalid_payload' };
   const value = body as Partial<ClaimInput>;
   if (value.game !== GAME_ID) return { ok: false, status: 422, error: 'wrong_game' };
@@ -132,19 +128,18 @@ export function parseClaim(body: unknown, now = Date.now()): ParseResult {
   if (value.ended_by !== 'time' && value.ended_by !== 'finish') {
     return { ok: false, status: 422, error: 'invalid_payload', detail: 'ended_by must be time|finish' };
   }
-  if (value.tour !== undefined && value.tour !== 'grand' && value.tour !== 'world' && value.tour !== 'stone') {
-    return { ok: false, status: 422, error: 'invalid_payload', detail: 'tour must be grand|world|stone' };
+  if (value.tour !== undefined && value.tour !== 'grand' && value.tour !== 'world' && value.tour !== 'stone' && value.tour !== 'daily') {
+    return { ok: false, status: 422, error: 'invalid_payload', detail: 'tour must be grand|world|stone|daily' };
   }
   const claim = value as ClaimInput;
 
   if (claim.score <= 0) return { ok: false, status: 422, error: 'invalid_score' };
-  if (claim.level < 1 || claim.level > 10) return { ok: false, status: 422, error: 'invalid_level' };
-  // The secret prehistoric trip runs STONE_LEVELS legs (derived, like
-  // MAX_DISTANCE_M, so lengthening the trip client-side can't strand the
-  // server refusing honest claims).
-  if (claim.tour === 'stone' && (claim.level < 1 || claim.level > STONE_LEVELS)) {
-    return { ok: false, status: 422, error: 'invalid_level' };
-  }
+  // A pre-split World journal entry was accepted with the original Grand
+  // limits. Preserve it on restart without applying those limits to new runs.
+  const world = claim.tour === 'world' && !legacyWorld;
+  const levels = claim.tour === 'daily' ? 1 : world ? WORLD_LEVELS
+    : claim.tour === 'stone' ? STONE_LEVELS : LEVELS;
+  if (claim.level < 1 || claim.level > levels) return { ok: false, status: 422, error: 'invalid_level' };
   if (claim.duration_s <= 0 || claim.duration_s > MAX_DURATION_S) return { ok: false, status: 422, error: 'invalid_duration' };
   if (claim.started_at >= claim.finished_at || claim.finished_at > now + FUTURE_SLACK_MS) {
     return { ok: false, status: 422, error: 'invalid_run_clock' };
@@ -159,7 +154,15 @@ export function parseClaim(body: unknown, now = Date.now()): ParseResult {
 
   // Racer physics: you cannot cover ground faster than the bike's top speed,
   // and distance cannot meaningfully exceed the shared finish line.
-  if (claim.distance_m > MAX_DISTANCE_M) return { ok: false, status: 422, error: 'implausible_distance' };
+  // The daily ends at the first arch. At 240 Hz even stacked boosts can
+  // overshoot by less than a metre. Older World builds shifted the finish
+  // up to 900 m to find a straight. Leave that margin for saved rides.
+  const maxDistance = claim.tour === 'daily' ? STAGE_M + 1
+    : world ? WORLD_LEVELS * STAGE_M + 1_000 : MAX_DISTANCE_M;
+  if (claim.distance_m > maxDistance ||
+      (claim.tour === 'daily' && claim.ended_by === 'finish' && claim.distance_m < STAGE_M)) {
+    return { ok: false, status: 422, error: 'implausible_distance' };
+  }
   if (claim.distance_m > claim.duration_s * MAX_SPEED_M_PER_S) {
     return { ok: false, status: 422, error: 'implausible_distance' };
   }
@@ -183,7 +186,12 @@ export function parseClaim(body: unknown, now = Date.now()): ParseResult {
   // MAX_DRIFT_POINTS_PER_S), so without it a genuinely good drift-heavy DEGEN
   // run would be refused as an impossible score — the worst possible failure for
   // an anti-cheat rule, because it only ever fires on the players who earned it.
-  const plausibleScore = SCORE_CEILING_FLAT
+  // The prehistoric orange line alone can pay more than the entire
+  // ordinary action budget. Count scheduled trails from elapsed time (+0.5
+  // for rounding), independent of any pickup counts reported by the rider.
+  const trails = claim.tour === 'stone' ? Math.floor((claim.duration_s + .5) / PILL_INTERVAL) : 0;
+  const pillBudget = trails * PILL_TRAIL * Math.round(PILL_POINTS * MAX_MODE_SCORE_MUL * MAX_FLOW_MULTIPLIER * MAX_STREAK_BONUS);
+  const plausibleScore = SCORE_CEILING_FLAT + pillBudget
     + claim.distance_m * 4
     + claim.duration_s * (MAX_ACTION_POINTS_PER_S + MAX_DRIFT_POINTS_PER_S);
   if (claim.score > plausibleScore) return { ok: false, status: 422, error: 'implausible_score' };

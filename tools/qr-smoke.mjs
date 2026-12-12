@@ -27,13 +27,12 @@ for(const {width,enhancementUnavailable} of [...[320,390,1180].map(width=>({widt
  let blockedEncoderRequests=0;
  const c=await b.newContext({viewport:{width,height:820}});c.setDefaultTimeout(15000);c.setDefaultNavigationTimeout(30000);
  await c.addInitScript(()=>{const send=WebSocket.prototype.send;WebSocket.prototype.send=function(raw){try{if(JSON.parse(raw)[0]==='EVENT')throw new Error('Fixture blocks public event writes')}catch(e){if(e.message==='Fixture blocks public event writes')return;}return send.call(this,raw)}});
- await c.addInitScript(()=>{window.__fixturePaintedText=[];const draw=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,...rest){const value=String(text);if(!window.__fixturePaintedText.includes(value))window.__fixturePaintedText.push(value);return draw.call(this,text,...rest);};});
  await c.route('**/*',async r=>{
   const q=r.request();if(q.method()!=='GET')return r.abort();const u=new URL(q.url());if(enhancementUnavailable&&/\/assets\/qrcode-[^/]+\.js$/.test(u.pathname)){blockedEncoderRequests++;return r.abort();}
   if(u.origin===origin&&!u.pathname.startsWith('/api/')){const response=await r.fetch({url:fixtureOrigin+u.pathname+u.search,timeout:5000});return r.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});}return r.abort();
  });
  await c.routeWebSocket('**/*',socket=>socket.onMessage(()=>{}));
- const p=await c.newPage();await p.goto(origin,{waitUntil:'domcontentloaded'});await p.waitForFunction(()=>window.__fixturePaintedText.some(text=>text.includes('TAP TO RIDE')));
+ const p=await c.newPage();await p.goto(origin,{waitUntil:'domcontentloaded'});await p.locator('#ride').waitFor({state:'visible'});
  for(const method of enhancementUnavailable?['remote-signet']:['remote-signet','nostrconnect']){
   await p.keyboard.press('n');if(method==='nostrconnect')await p.locator('[data-action="advanced"]').click();await p.locator(`button[data-choice="${method}"]`).click();
   const id=method==='remote-signet'?'signet-login-qr':'signet-login-nc-qr';const source=method==='remote-signet'?'signet-login-open-signet':'signet-login-nc-uri';

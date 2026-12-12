@@ -3,7 +3,7 @@
 // publishes the assets as content-addressed external files and the shell
 // fetches them from Blossom (NAP-RESOURCE):
 //
-// - art, pickups and sound effects travel in one pack that boot.ts loads before
+// - art, pickups and sound effects travel in two packs that boot.ts loads before
 //   the game starts, so assetUrl() can stay synchronous;
 // - music beds are separate files fetched when a track is first created.
 //
@@ -39,12 +39,15 @@ function addAsset(path: string, blob: Blob): void {
   urls.set(path, url);
 }
 
-/** Fetch and unpack the art/sfx pack. Never rejects: without it the game runs
+/** Fetch both packs in parallel. Never rejects: without it the game runs
  *  on its code-drawn sprite fallbacks and stays quiet. */
 export async function loadPack(): Promise<void> {
-  if (!manifest.pack) return;
+  await Promise.all(manifest.packs.map(pack => unpack(pack.sha256)));
+}
+
+async function unpack(hash: string): Promise<void> {
   try {
-    const bytes = new Uint8Array(await (await fetchByHash(manifest.pack.sha256)).arrayBuffer());
+    const bytes = new Uint8Array(await (await fetchByHash(hash)).arrayBuffer());
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (new TextDecoder().decode(bytes.subarray(0, 4)) !== PACK_MAGIC) throw new Error('not an asset pack');
     const indexLength = view.getUint32(4, true);

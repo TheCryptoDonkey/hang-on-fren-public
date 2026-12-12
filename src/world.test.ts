@@ -1,6 +1,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { buildTrack, createPlayer, ROAD, RIDER_FWD } from './road.js';
-import { setActiveTour } from './stages.js';
+import {
+  BOOST_SPEED_MUL, buildTrack, createPlayer, PLAYER_BASE_TOP_SPEED, ROAD,
+  RIDER_FWD, SLING_SPEED_MUL, UNITS_PER_M, updatePlayer,
+} from './road.js';
+import { setActiveTour, STAGE_M } from './stages.js';
 import {
   createWorld,
   resetWorld,
@@ -8,8 +11,13 @@ import {
   addPickup,
   addPickupTrail,
   addHazard,
+  addMarker,
   signedForward,
   draftAt,
+  DRAFT_CHARGE_TIME,
+  DRAFT_RANGE,
+  SLING_MIN_CHARGE,
+  finishDuel,
   getRival,
   getRivalGapM,
   retireRival,
@@ -20,6 +28,17 @@ import {
 const ROAD_DRAW = ROAD.drawDistance * ROAD.segmentLength;
 
 describe('world', () => {
+  it('lines up both arches with the rider when the odometer turns over, including across the loop', () => {
+    const track = buildTrack();
+    const player = createPlayer();
+    const world = createWorld();
+    player.z = track.length - 200 * UNITS_PER_M;
+    for (const kind of ['gate', 'finish'] as const) {
+      addMarker(world, player, track, 'prop-' + kind, 200, kind);
+      expect(world.markers.at(-1)?.z).toBeCloseTo(RIDER_FWD, 5);
+    }
+  });
+
   it('signedForward is positive ahead, negative behind, and wraps', () => {
     const len = 1000;
     expect(signedForward(100, 0, len)).toBe(100);
@@ -68,6 +87,96 @@ describe('world', () => {
     retireRival(world);
     expect(getRival(world)).toBeNull();
     expect(getRivalGapM(world)).toBeNull();
+  });
+
+  it.each([false, true])('leaves a clear first pass and challenges again after the tunnel (rose %s)', rose => {
+    const track = buildTrack();
+    const player = createPlayer();
+    player.speed = player.maxSpeed * 0.35;
+    const world = createWorld();
+    resetWorld(world, player, track);
+    let pass = 0;
+    let counter = 0;
+    let earlyCrash = false;
+    const input = { left: false, right: false, throttle: true, brake: false };
+    const dt = 1 / 60;
+    for (let i = 0; i < 32 / dt; i++) {
+      const t = i * dt;
+      player.maxSpeed = PLAYER_BASE_TOP_SPEED * (rose && t >= 10 && t < 14.5 ? BOOST_SPEED_MUL : 1);
+      updatePlayer(player, track, input, dt);
+      // Isolate the duel from steering decisions on the first long bend.
+      player.x = player.vx = 0;
+      const events = updateWorld(world, player, track, dt, t >= 10);
+      if (events.some(e => e.type === 'rivalPass')) pass ||= t;
+      if (events.some(e => e.type === 'rivalCounter')) counter ||= t;
+      earlyCrash ||= events.some(e => e.type === 'crash');
+    }
+    expect(earlyCrash).toBe(false);
+    expect(pass).toBeGreaterThan(4.5);
+    expect(pass).toBeLessThan(5.5);
+    expect(counter).toBeGreaterThan(29);
+    expect(counter).toBeLessThan(31);
+  });
+
+  it('records five duels across ten checkpoints, continuing after a loss and resetting on restart', () => {
+    const track = buildTrack();
+    const player = createPlayer();
+    const world = createWorld();
+    resetWorld(world, player, track);
+    const dt = 1 / 30;
+    let runTimeS = 0;
+    const rivals = [];
+    for (let region = 1; region <= 10; region++) {
+      rivals.push(getRival(world)?.rival?.duel.name);
+      player.speed = player.maxSpeed * (region <= 3 ? 0.8 : 1);
+      while (world.odometerM < region * STAGE_M) {
+        player.z = (player.z + player.speed * dt) % track.length;
+        updateWorld(world, player, track, dt, true);
+        runTimeS += dt;
+      }
+      const result = finishDuel(world, player, track, runTimeS);
+      expect(result !== null).toBe([3, 5, 7, 9, 10].includes(region));
+      expect(finishDuel(world, player, track, runTimeS)).toBeNull();
+      expect(world.traffic.filter(c => c.rival)).toHaveLength(region === 10 ? 0 : 1);
+    }
+    expect(rivals).toEqual(['Fren', 'Fren', 'Fren', 'Whale', 'Whale', 'Degen', 'Degen', 'HODLer', 'HODLer', 'Donkey']);
+    expect(world.rivalResults.map(r => r.won)).toEqual([false, true, true, true, true]);
+    resetWorld(world, player, track);
+    expect(world.rivalResults).toEqual([]);
+    expect(getRival(world)?.rival?.duel.name).toBe('Fren');
+  });
+
+  it('repeats Daily Fren traffic even after crashes, different speeds, and a restart', () => {
+    const track = buildTrack();
+    const a = createWorld(7);
+    const b = createWorld(99);
+    const rider = createPlayer();
+    const parked = createPlayer();
+    resetWorld(a, rider, track, { dailySeed: 0 });
+    resetWorld(b, parked, track, { dailySeed: 0 });
+    expect(getRival(a)).toBeNull();
+    expect(a.traffic).toEqual(b.traffic);
+    const grid = structuredClone(a.traffic);
+    rider.speed = rider.maxSpeed;
+    rider.x = a.traffic[0].offset;
+    let crashed = false;
+    for (let i = 0; i < 1200; i++) {
+      rider.z += rider.speed / 60;
+      const events = updateWorld(a, rider, track, 1 / 60, false);
+      crashed ||= events.some(e => e.type === 'crash');
+      updateWorld(b, parked, track, 1 / 60, true);
+    }
+    expect(crashed).toBe(true);
+    const positions = (w: typeof a) => w.traffic.map(c => [c.id, c.z, c.offset, c.speed, c.sprite]);
+    expect(positions(a)).toEqual(positions(b));
+    rider.z = 0;
+    resetWorld(a, rider, track, { dailySeed: 0 });
+    expect(a.traffic).toEqual(grid);
+    resetWorld(a, rider, track, { dailySeed: 1 });
+    expect(a.traffic).not.toEqual(grid);
+    resetWorld(a, rider, track);
+    expect(getRival(a)).not.toBeNull();
+    expect(a.dailyTraffic).toBe(false);
   });
 
   it('collects a pickup placed directly ahead, then removes it (no respawn)', () => {
@@ -401,6 +510,48 @@ describe('world', () => {
     player.x = 0;
     car.z = player.z + HIT_NOSE - 10;
     expect(draftAt(world, player, track)).toBe(0);
+
+    // The old 5.2 m wake lasted ~0.14s behind ordinary traffic. Leave enough
+    // road to charge and steer out. A charging dinosaur has no trailing wake.
+    car.z = HIT_NOSE + 39 * UNITS_PER_M;
+    expect(draftAt(world, player, track)).toBeGreaterThan(0);
+    car.speed *= -1;
+    expect(draftAt(world, player, track)).toBe(0);
+    car.speed *= -1;
+    car.z = HIT_NOSE + DRAFT_RANGE + 1;
+    expect(draftAt(world, player, track)).toBe(0);
+  });
+
+  it('leaves time to charge and steer out of a wake at full speed before hitting the car', () => {
+    const track = buildTrack();
+    const player = createPlayer();
+    player.speed = player.maxSpeed;
+    const world = createWorld();
+    resetWorld(world, player, track, { rival: false });
+    const car = world.traffic[0];
+    car.z = car.prevFwd = HIT_NOSE + DRAFT_RANGE;
+    car.offset = car.driftAmp = 0;
+    car.speed = player.maxSpeed * 0.56;
+    const dt = 1 / 120;
+    let charge = 0;
+    let released = false;
+    let passed = false;
+    let crash = false;
+    for (let i = 0; i < 2 / dt && !passed; i++) {
+      const right = charge >= SLING_MIN_CHARGE && player.x < 0.3;
+      updatePlayer(player, track, { left: false, right, throttle: true, brake: false }, dt);
+      const events = updateWorld(world, player, track, dt, false);
+      crash ||= events.some(e => e.type === 'crash');
+      passed = events.some(e => e.type === 'overtake');
+      if (draftAt(world, player, track) > 0) charge += dt / DRAFT_CHARGE_TIME;
+      else if (!released && charge >= SLING_MIN_CHARGE) {
+        released = true;
+        player.maxSpeed *= SLING_SPEED_MUL;
+      }
+    }
+    expect(released).toBe(true);
+    expect(crash).toBe(false);
+    expect(passed).toBe(true);
   });
 
   it('traffic thickens with distance and scales with the mode density', () => {

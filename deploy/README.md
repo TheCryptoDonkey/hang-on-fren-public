@@ -14,10 +14,11 @@ POSTs a finished run to `/api/claim` with NIP-98 auth and the claim service
 (`server/index.ts`) validates it, signs the kind-30762 with the game key and
 publishes to the write relays. Without the service, scores stay local.
 
-The custom-domain CI job builds this service, atomically replaces the configured
-systemd entrypoint and restarts it after the static release. For initial setup or
-manual recovery, build the self-contained bundle locally (nostr-tools is inlined,
-so the VPS only needs Node):
+Follow the [checked release instructions](../docs/deployment.md) for an
+existing site. The client workflow verifies the installed API against the
+checked bundle and stops on a mismatch. The service has a separate operator
+rollout. For initial setup, the self-contained bundle includes nostr-tools
+so the VPS only needs Node:
 
 ```
 npm run build:server        # → server-dist/index.js
@@ -67,18 +68,9 @@ alongside `npm run dev` — the vite dev server proxies `/api` to it.
 
 ## Historic score reconciliation
 
-When Gamestr relay endpoints change, run the `Deploy` workflow manually with
-`migrate_scores` enabled and the default `both` target. The job inspects both
-relays, then replays the best score for every player and level from the
-append-only claim log only where it is missing. It fails unless every score can
-be read back from both relays. The
-migration reuses one connection, paces test-relay writes, and retries read-back
-to allow for relay connection limits and indexing delay; the game signing key
-remains in the VPS environment file.
-
-The `main` and `test` targets are recovery options for an unhealthy relay. They
-scope both publishing and mandatory read-back to that relay; normal endpoint
-migrations must continue to use `both`.
+Historic reconciliation is a separate operator action with its own approval.
+Review `server/migrate-gamestr.ts` and build it with `npm run build:migrate`
+before a planned relay change. Keep the signing key in the service environment.
 
 The reconciler also includes the curated best entries recovered from the
 pre-claim-service browser board (`server/historic-scores.ts`). Those events are

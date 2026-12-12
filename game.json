@@ -1,8 +1,8 @@
 {
   "manifestVersion": 2,
   "name": "Hang On, Fren",
-  "tagline": "Riviera Vespa racer - ten regions, one finish line",
-  "description": "A Riviera Vespa road tribute starring DNI. Grab roses, cross ten regions, and reach the finish line before time runs out.",
+  "tagline": "Five rivals. Ten regions. One Grand Tour.",
+  "description": "Race a Vespa along the Amalfi Coast, take on five rivals in the Grand Tour, or beat a friend’s ghost in the 4.2 km Daily Fren.",
   "genres": [
     "arcade",
     "racing",
@@ -39,16 +39,36 @@
           "colour": "#ffd76b"
         },
         "start": {
-          "label": "Continue",
+          "label": "Pause / OK",
           "icon": "▶"
+        },
+        "B": {
+          "label": "Back",
+          "icon": "B",
+          "colour": "#ff827d"
+        },
+        "X": {
+          "label": "Garage",
+          "icon": "X",
+          "colour": "#73bfff"
+        },
+        "Y": {
+          "label": "Standings",
+          "icon": "Y",
+          "colour": "#85fada"
+        },
+        "select": {
+          "label": "Support",
+          "icon": "♥"
         }
       }
     }
   },
   "controlHints": [
-    "D-PAD / LEFT STICK = STEER",
-    "A / X / TRIGGERS = BRAKE",
-    "A OR START = BEGIN / CONTINUE"
+    "UP / DOWN = TOUR   LEFT / RIGHT = MODE",
+    "STICK / D-PAD = STEER   A / TRIGGERS = BRAKE",
+    "START = PAUSE   B = BACK   A = RIDE / RETRY",
+    "X = GARAGE   Y = STANDINGS"
   ],
   "network": "required",
   "capabilities": {

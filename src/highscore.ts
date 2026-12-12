@@ -2,6 +2,7 @@
 // persistence is a thin localStorage wrapper. This is also the seam where an
 // online Nostr leaderboard would later plug in (see scoring.buildScoreEvent).
 
+import type { BoardId } from './standings.js';
 import { kv } from './kv.js';
 
 export interface HighScore {
@@ -47,24 +48,32 @@ export function rankOf(board: HighScore[], score: number): number {
   return rank; // 0-based
 }
 
-export function loadBoard(): HighScore[] {
+// Legacy v2 mixed all tours, so keep that history readable as a separate board.
+export type LocalBoard = Exclude<BoardId, 'weekly'> | 'legacy';
+function storageKey(id: LocalBoard): string {
+  return id === 'legacy' ? STORAGE_KEY : 'hangonfren:highscores:v3:' + id;
+}
+
+export function loadBoard(id: LocalBoard = 'legacy', day?: string): HighScore[] {
+  const initial = id === 'legacy' ? [...DEFAULT_BOARD] : [];
   try {
-    const raw = kv.getItem(STORAGE_KEY);
-    if (!raw) return [...DEFAULT_BOARD];
-    const parsed = JSON.parse(raw) as HighScore[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return [...DEFAULT_BOARD];
+    const raw = kv.getItem(storageKey(id));
+    if (!raw) return initial;
+    const value = JSON.parse(raw);
+    const parsed: HighScore[] = id === 'daily' ? value.day === day ? value.rows : [] : value;
+    if (!Array.isArray(parsed) || parsed.length === 0) return initial;
     return parsed
       .filter(e => typeof e.score === 'number' && typeof e.name === 'string')
       .sort((a, b) => b.score - a.score)
       .slice(0, MAX_ENTRIES);
   } catch {
-    return [...DEFAULT_BOARD];
+    return initial;
   }
 }
 
-export function saveBoard(board: HighScore[]): void {
+export function saveBoard(board: HighScore[], id: LocalBoard = 'legacy', day?: string): void {
   try {
-    kv.setItem(STORAGE_KEY, JSON.stringify(board));
+    kv.setItem(storageKey(id), JSON.stringify(id === 'daily' ? { day, rows:board } : board));
   } catch {
     /* private mode — board is session-only */
   }

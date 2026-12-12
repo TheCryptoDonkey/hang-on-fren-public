@@ -19,7 +19,7 @@ function run(curve: number, seconds: number, speed = 1) {
 function ctx(over: Partial<DriftHintContext> = {}): DriftHintContext {
   const bend = run(4, 1);
   return {
-    taught: false, shownThisRun: false, runTime: 10, rivalIntro: 0, rivalResultTime: 0,
+    taught: false, shownThisRun: false, runTime: 10, rivalIntro: 0,
     busy: false, drifting: false, bend, ...over,
   };
 }
@@ -64,7 +64,6 @@ describe('drift hint: when to show', () => {
 
   it('never stacks on the rival cards, other popups, a wipeout or a slide', () => {
     expect(shouldShowDriftHint(ctx({ rivalIntro: 0.5 }))).toBe(false);
-    expect(shouldShowDriftHint(ctx({ rivalResultTime: 2 }))).toBe(false);
     expect(shouldShowDriftHint(ctx({ busy: true }))).toBe(false);
     expect(shouldShowDriftHint(ctx({ drifting: true }))).toBe(false);
   });

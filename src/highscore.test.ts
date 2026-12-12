@@ -22,3 +22,22 @@ describe('highscore', () => {
     expect(topScore(DEFAULT_BOARD)).toBe(12000);
   });
 });
+
+it('keeps the legacy board intact and rotates only the current daily board', async () => {
+  const { vi } = await import('vitest');
+  const { loadBoard, saveBoard } = await import('./highscore.js');
+  const map = new Map<string,string>();
+  vi.stubGlobal('localStorage',{getItem:(k:string)=>map.get(k),setItem:(k:string,v:string)=>map.set(k,v)});
+  try {
+    saveBoard(DEFAULT_BOARD);
+    saveBoard([DEFAULT_BOARD[0]],'grand');
+    saveBoard([DEFAULT_BOARD[1]],'world');
+    saveBoard([DEFAULT_BOARD[2]],'daily','2026-12-11');
+    expect(loadBoard('daily','2026-12-12')).toEqual([]);
+    expect(loadBoard('daily','2026-12-11')).toEqual([DEFAULT_BOARD[2]]);
+    expect(loadBoard('grand')).toEqual([DEFAULT_BOARD[0]]);
+    expect(loadBoard('world')).toEqual([DEFAULT_BOARD[1]]);
+    expect(loadBoard('stone')).toEqual([]);
+    expect(loadBoard('legacy')).toEqual(DEFAULT_BOARD);
+  } finally { vi.unstubAllGlobals(); }
+});

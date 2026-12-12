@@ -120,6 +120,62 @@ try {
   await stop();await writeFile(journal,JSON.stringify({...legacy,published:{ok:1,total:1}})+'\n');
   await start(true);const confirmed=await claim(run);assert.equal(confirmed.body.published.ok,1);
   assert.equal((await events()).length,7);
+  // A confirmed pre-split World run keeps its ID, but an unacknowledged
+  // one must never be retried over a Grand score at the same address.
+  await stop();
+  const oldWorld = {...run, run_id:'legacy-world-run', tour:'world'};
+  const tags = durable.event.tags.map(t => t[0] === 'tour' ? ['tour','world']
+    : t[0] === 'run_id' ? ['run_id',oldWorld.run_id] : t);
+  const oldEvent = finalizeEvent({kind:30762, created_at:durable.event.created_at, content:'Legacy World', tags}, gameKey);
+  const oldRow = {...durable, run_id:oldWorld.run_id, claim:oldWorld, event:oldEvent, score_event_id:oldEvent.id};
+  await writeFile(journal,JSON.stringify(oldRow)+'\n');
+  await start(true);
+  assert.equal((await claim(oldWorld)).body.error,'recovery_legacy_address');
+  assert.equal((await events()).length,7);
+  await stop();
+  await writeFile(journal,JSON.stringify({...oldRow,published:{ok:1,total:1}})+'\n');
+  await start(true);
+  assert.equal((await (await fetch(origin+'/api/claim/health')).json()).board_version,2);
+  assert.equal((await claim(oldWorld)).body.score_event_id,oldEvent.id);
+  assert.equal((await claim({...oldWorld,run_id:'world-lower',score:11000})).body.reason,'below_best');
+  const grand = await claim({...run,run_id:'grand-independent',score:9000});
+  assert.equal(grand.body.published.ok,1);
+  const world = await claim({...oldWorld,run_id:'world-higher',score:14000});
+  assert.equal(world.body.published.ok,1);
+  const boards = await events();
+  const address = suffix => ['d', 'hangonfren:'+getPublicKey(playerKey)+':'+suffix];
+  const hasTag = (event,tag) => event.tags.some(t=>t[0]===tag[0]&&t[1]===tag[1]);
+  assert(hasTag(boards[7],address('4')));
+  assert(boards[7].created_at>oldEvent.created_at);
+  assert(hasTag(boards[8],address('world-4')));
+  assert(hasTag(boards[8],['tour','world']));
+  await stop();
+  await start(true);
+  assert.equal((await claim({...oldWorld,run_id:'world-after-restart',score:13000})).body.reason,'below_best');
+  // A midnight finish belongs to the day that started the ride. Never let
+  // a later retry or corrected clock move that run to another board.
+  const midnight = Date.UTC(2024,1,29);
+  const daily = {...run,run_id:'daily-midnight',tour:'daily',level:1,distance_m:4200,
+    started_at:midnight-1000,finished_at:midnight+59000,duration_s:60,ended_by:'finish'};
+  const firstDay = await claim(daily);
+  assert.equal(firstDay.body.published.ok,1);
+  const tomorrow = {...daily,started_at:daily.started_at+2000,finished_at:daily.finished_at+2000};
+  assert.equal((await claim(tomorrow)).status,409);
+  assert.equal((await claim({...tomorrow,run_id:'daily-next',score:7000})).body.published.ok,1);
+  assert.equal((await claim({...run,run_id:'grand-level-one',level:1,score:6000,distance_m:3600})).body.published.ok,1);
+  const days = await events();
+  assert.equal(days.length,12);
+  assert(hasTag(days[9],address('daily-2024-02-28-1')));
+  assert(hasTag(days[9],['day','2024-02-28']));
+  assert(hasTag(days[9],['tour','daily']));
+  assert(hasTag(days[10],address('daily-2024-02-29-1')));
+  assert(hasTag(days[11],address('1')));
+  await stop();
+  await start(true);
+  assert.equal((await claim(daily)).body.score_event_id,firstDay.body.score_event_id);
+  assert.equal((await claim({...daily,run_id:'daily-lower',score:11000})).body.reason,'below_best');
+  assert.equal((await claim({...tomorrow,run_id:'daily-higher',score:8000})).body.published.ok,1);
+  assert.equal((await events()).length,13);
   await stop();await writeFile(journal,JSON.stringify({...durable,claim:{...durable.claim,score:12001}})+'\n');
   await assert.rejects(()=>start(true),/private_api_exited/);
   await stop();await writeFile(journal,'corrupt durable history\n');
@@ -127,6 +183,8 @@ try {
   console.log(JSON.stringify({ok:true,runAgeDays:7,restartRecovery:true,eventDurableBeforePublish:true,sameEventRepublished:true,
     coherentClockCorrectionKeepsFirstRun:true,changedRunConflict:true,concurrentDeduplication:true,
     higherScoreTimestampOrdered:true,lowerScoreCannotReplaceBest:true,supersededPendingCannotPublish:true,
+    independentTourBests:true,legacyWorldRestart:true,legacyWorldCannotOverwriteGrand:true,
+    independentDailyBests:true,dailyMidnightAndRestart:true,
     stoneTourIndependent:true,freshNip98Required:true,legacyJournalKeyCompatible:true,
     legacyConfirmedNoRepublish:true,legacyMissingEventFailsClosed:true,corruptHistoryFailsClosed:true,eventClaimMismatchFailsClosed:true,
     externalNetwork:false,liveProvider:false}));

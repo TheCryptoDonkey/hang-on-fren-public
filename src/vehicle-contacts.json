@@ -1,0 +1,23 @@
+{
+  "car-alder": {"ppm":141,"rear":1.04,"tread":0.297,"front":1.04,"frontTread":0.297,"base":2.47},
+  "car-banger": {"ppm":160,"rear":0.7405,"tread":0.1593,"front":0.7359,"frontTread":0.1593,"base":2.34},
+  "car-bentley": {"ppm":160,"rear":0.8053,"tread":0.1958,"front":0.8151,"frontTread":0.1958,"base":2.94},
+  "car-buggy": {"ppm":138,"rear":0.8435,"tread":0.3298,"front":0.8435,"frontTread":0.3298,"base":2.21},
+  "car-bus": {"ppm":112,"rear":0.9688,"tread":0.2271,"front":0.9688,"frontTread":0.2271,"base":3.64},
+  "car-camper": {"ppm":112,"rear":0.7546,"tread":0.1913,"front":0.7546,"frontTread":0.1913,"base":2.642},
+  "car-classic": {"ppm":160,"rear":0.7148,"tread":0.1784,"front":0.7124,"frontTread":0.1784,"base":2.04},
+  "car-continental": {"ppm":166,"rear":0.8458,"tread":0.1958,"front":0.8321,"frontTread":0.1958,"base":2.851},
+  "car-ferrari": {"ppm":160,"rear":0.8325,"tread":0.2512,"front":0.8471,"frontTread":0.2057,"base":2.65},
+  "car-firetruck": {"ppm":112,"rear":0.807,"tread":0.5953,"front":0.971,"frontTread":0.2673,"base":3.659},
+  "car-formula": {"ppm":184,"rear":0.792,"tread":0.396,"front":0.839,"frontTread":0.302,"base":3.54},
+  "car-jeep": {"ppm":112,"rear":0.8245,"tread":0.2692,"front":0.8245,"frontTread":0.2692,"base":2.489},
+  "car-lambo": {"ppm":160,"rear":0.7788,"tread":0.2512,"front":0.7665,"frontTread":0.2057,"base":2.62},
+  "car-pickup": {"ppm":138,"rear":0.8569,"tread":0.2619,"front":0.8569,"frontTread":0.2619,"base":2.932},
+  "car-plough": {"ppm":112,"rear":0.91,"tread":0.3006,"front":0.91,"frontTread":0.3006,"base":3.074},
+  "car-police": {"ppm":166,"rear":0.8187,"tread":0.2092,"front":0.8187,"frontTread":0.2092,"base":2.816},
+  "car-porsche": {"ppm":160,"rear":0.7953,"tread":0.2372,"front":0.7841,"frontTread":0.1958,"base":2.36},
+  "car-roadster": {"ppm":184,"rear":0.7525,"tread":0.19,"front":0.7475,"frontTread":0.19,"base":2.31},
+  "car-taxi": {"ppm":138,"rear":0.7687,"tread":0.2092,"front":0.7687,"frontTread":0.2092,"base":2.671},
+  "car-tractor": {"ppm":112,"rear":0.8555,"tread":0.4873,"front":0.8145,"frontTread":0.3422,"base":2.276},
+  "car-van": {"ppm":138,"rear":0.6,"tread":0.1295,"front":0,"frontTread":0.1281,"base":1.97}
+}

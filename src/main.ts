@@ -8,12 +8,12 @@ installArcadeGameController({allowedOrigins:['https://gamestr.62-238-98-53.sslip
 // road (road.ts), dynamic world (world.ts), clock economy (timer.ts), scoring
 // (scoring.ts), audio (audio.ts), rendering (render.ts) and HUD (hud.ts).
 
-import { buildTrack, buildStoneTrack, decorateTrack, createPlayer, updatePlayer, resetDrift, speedKph, riderScreenX, enclosureAt, alignFinishToStraight, DEFAULT_TUNING, ROAD, RIDER_FWD, RIDER_SCREEN_FRAC, BOOST_SPEED_MUL, SLING_SPEED_MUL, BEER_SPEED_MUL, type DriveInput } from './road.js';
-import { createWorld, resetWorld, updateWorld, addPickup, addPickupTrail, addHazard, addMarker, signedForward, draftAt, audibleTraffic, getRival, getRivalGapM, retireRival } from './world.js';
+import { buildTrack, buildStoneTrack, decorateTrack, createPlayer, updatePlayer, resetDrift, driftIntent, releaseSteer, speedKph, riderScreenX, enclosureAt, alignFinishToStraight, DEFAULT_TUNING, ROAD, RIDER_FWD, RIDER_SCREEN_FRAC, BOOST_SPEED_MUL, SLING_SPEED_MUL, BEER_SPEED_MUL, type DriveInput } from './road.js';
+import { createWorld, resetWorld, updateWorld, addPickup, addPickupTrail, addHazard, addMarker, signedForward, draftAt, audibleTraffic, getRival, getRivalGapM, finishDuel, DRAFT_CHARGE_TIME, SLING_MIN_CHARGE } from './world.js';
 import { createTimer, tickTimer, addRoseTime, addCanTime, timerUrgency, DEFAULT_TIMER } from './timer.js';
-import { createScore, addDistance, addRose, addFuel, addBonus, addStuntBonus, addDrift, driftPayout, penalise, addOvertake, addNearMiss, registerCrash, summarise, type RunSummary } from './scoring.js';
+import { createScore, PILL_INTERVAL, PILL_TRAIL, PILL_POINTS, addDistance, addRose, addFuel, addBonus, addStuntBonus, addDrift, driftPayout, penalise, addOvertake, addNearMiss, registerCrash, summarise, type RunSummary } from './scoring.js';
 import type { PickupKind } from './world.js';
-import { SpriteStore, loadSpritesInto, buildSignVariants, buildBillboardVariants, brandPetrol } from './sprites.js';
+import { SpriteStore, loadSpritesInto, buildSignVariants, buildBillboardVariants, brandPetrol, buildSponsorStrip } from './sprites.js';
 import { ensureTourArt, titleArt } from './tour-art.js';
 import { renderScene, drawTitleArt } from './render.js';
 import { spawnSmoke, updateSmoke, type Smoke } from './smoke.js';
@@ -21,26 +21,34 @@ import { setPickupScale } from './geometry.js';
 import { riderSize } from './rider.js';
 import { drawHud, addPopup, updatePopups, makeBanner, offerBanner, tickBanner, BANNER_KINDS, type HudState, type Popup, type Banner, type Rect } from './hud.js';
 import { loadBoard, saveBoard, insertScore, qualifies, rankOf, topScore, type HighScore } from './highscore.js';
-import { unlockAudio, updateEngine, updateRumble, updateScreech, updateTurbo, updateTraffic, silenceTraffic, updateEcho, playSfx, playPassBy, playVoiceClip, preloadVoiceClip, resetGearbox, currentGear, toggleMuted, isMuted } from './audio.js';
+import { unlockAudio, updateEngine, updateRumble, updateScreech, updateTurbo, updateTraffic, silenceTraffic, updateEcho, playSfx, playPassBy, playVoiceClip, preloadVoiceClip, resetGearbox, currentGear, toggleMuted, isMuted, getMusicDestination, getMusicGain } from './audio.js';
 import { initMusic, preloadMusic, startMusic, currentMusicUrl } from './music.js';
-import { paletteAt, stageAt, stageIndexAt, sceneryKitAt, terrainAt, timeOfDayAt, marketPhaseAt, setActiveTour, getActiveTour, levelCount, finishDistanceM, roseRichAt, CHECKPOINT_BONUS, STAGE_M, TOUR_TITLES, type TourId } from './stages.js';
+import { paletteAt, stageAt, stageIndexAt, sceneryKitAt, terrainAt, timeOfDayAt, setActiveTour, getActiveTour, levelCount, finishDistanceM, roseRichAt, CHECKPOINT_BONUS, STAGE_M, TOUR_TITLES, type TourId } from './stages.js';
 import { loadSelectedTour, saveSelectedTour } from './progress.js';
-import { appendChar, backspace, cleanName, keyAt as nameKeyAt, drawNameEntry } from './nameentry.js';
+import { appendChar, backspace, cleanName, keyAt as nameKeyAt, drawNameEntry, moveCursor, type KeyRect } from './nameentry.js';
 import { cardLayout, entryLayout, summaryLines, type Measure } from './scorecard.js';
-import { connectNostr, fetchGlobalBoard, getIdentity, renameGuest, restoreIdentity, submitScore, retryPersonalScore, discardSavedPersonalScore, personalScoreIsPending, ScoreSigningError, useGuestMode, type GlobalScore, type Identity } from './nostr.js';
+import { connectNostr, fetchGlobalBoard, getIdentity, renameGuest, restoreIdentity, submitScore, retryPersonalScore, discardSavedPersonalScore, personalScoreIsPending, ScoreSigningError, useGuestMode, type Identity } from './nostr.js';
 import { pendingPersonalScores } from './score-recovery.js';
 import { MODES, loadModeIndex, saveModeIndex } from './difficulty.js';
-import { approach, clamp } from './util.js';
+import { approach, clamp, makeRng } from './util.js';
 import { MobileRenderPacer } from './mobile-render-pacer.js';
-import { isSteeringCode, KeyboardDriveState } from './keyboard-drive.js';
+import { KeyboardDriveState } from './keyboard-drive.js';
 import { createFlick, updateFlick, resetFlick } from './flick.js';
 import { DRIFT_HINT, createBendHold, driftHintText, loadDriftTaught, resetBendHold, saveDriftTaught, shouldShowDriftHint, tickBendHold } from './drifthint.js';
 import { assetUrl } from './asset-url.js';
 import { fetchBtcSnapshot, type BtcSnapshot } from './bitcoin.js';
 import { breakFlow, createFlow, flowLabel, flowMultiplier, gainFlow, tickFlow, FLOW_GAINS } from './flow.js';
-import { RIVAL_TOUR_FINISH_M, resolveRivalResult, type RivalResult } from './rival.js';
+import { type DuelResult } from './rival.js';
 import { gradeStage, overallGrade, type StageResult } from './grade.js';
-import { initV4v, isBlessed, isV4vOpen, openV4v, shouldAskV4v } from './v4v.js';
+import { isBlessed, thankPatron } from './v4v.js';
+import { PAD, PadInput } from './gamepad.js';
+import { goalMet, REGIONAL_GOALS } from './regional-goals.js';
+import { Garage, PATRON } from './garage.js';
+import { Paddock, el, label, showMenu, showResult, TOURS, type Selection } from './cabinet.js';
+import { bestGhost, bestMetrics, consumeChallenge, dailyRace, ghostAt, GhostRecorder, saveResult, type Ghost, type Race } from './competition.js';
+import { shareChallenge, shareRaceCard } from './race-share.js';
+import { openingPickups } from './race-pickups.js';
+import { AttractRide, drawAttractCaption, MenuIdle } from './attract.js';
 
 // The napplet edition (vite.napplet.config.ts) is a local-only guest build: no
 // nostr sign-in, no gamestr claims, no service worker.
@@ -127,8 +135,6 @@ const SHROOM_TIME = 6;
 // following the orange line IS the way through the beasts and the craters.
 // At this cadence the trails all but join up — a near-continuous orange line
 // the whole 21 km, which is precisely what 600 billion pills should look like.
-const PILL_INTERVAL = 2.5; // a fresh trail of 600B orange pills every 2.5s
-const PILL_TRAIL = 9; // pills per trail
 const HOLE_INTERVAL = 12; // a fresh pothole opens in the gravel every 12s
 // Joints ride their own 21s clock in the stone age (the road tours' beer slot
 // runs at 34s) — over a 21 km trip that is a LOT of joints, which is the point:
@@ -137,7 +143,6 @@ const JOINT_INTERVAL = 21;
 const JOINT_FREEZE = 10; // seconds the clock chills after a joint
 const JOINT_HAZE_TIME = 5; // …and how long the mellow haze lingers
 const CRYSTAL_FREEZE = 3; // a timelock crystal also locks the clock briefly
-const PILL_POINTS = 600; // of course
 // The SACRED STONE — the 600.wtf relic itself, on the road every 42s. Grabbing
 // one grants STONE GRIP: for a few seconds the drift never goes hot (the slip
 // angle stops creeping toward the spin-out), so a monster corner can be ridden
@@ -151,15 +156,13 @@ const STONE_GRIP_TIME = 10;
 const STONE_GRIP_TUNING = { ...DEFAULT_TUNING, driftCreep: 0 };
 // Slipstream: tuck in behind a car to charge a draft, then break out of the
 // wake for a slingshot — the classic risk-for-speed overtaking move.
-const DRAFT_CHARGE_TIME = 1.1; // seconds tucked in for a full charge
 const DRAFT_DECAY_TIME = 0.7; // charge bleed once out of the wake
 const SLING_TIME_MAX = 1.5; // slingshot duration at full charge
-const SLING_MIN_CHARGE = 0.55; // needs a committed tuck, not a graze
 const SLING_COOLDOWN = 2.5; // seconds before the next slingshot can fire
 // A gate/finish arch is dropped onto the road this many metres before its
 // boundary, so it scrolls in and the rider drives through it as the region
 // turns over (or the run is won).
-const MARKER_LOOKAHEAD_M = 340;
+const MARKER_LOOKAHEAD_M = 460;
 // The finish arch is dropped further out than the checkpoint gates: it stands on
 // a straight (alignFinishToStraight), so a long lead makes the tape visible down
 // the whole run-in. Capped by how far the road is actually drawn ahead.
@@ -221,9 +224,7 @@ const SMOKE_RATE = 120; // puffs/sec once it is
 type Phase = 'loading' | 'title' | 'playing' | 'victory' | 'gameover';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
-// `let`, not `const`: renderTitle temporarily retargets the module ctx at an
-// offscreen layer so every drawing helper (outlinedText, panel, leaderboards)
-// renders into the cache without threading a context through all of them.
+// The frozen finish layer temporarily retargets this context.
 let ctx = canvas.getContext('2d')!;
 
 // Two roads through the game: the Riviera loop the road tours lap, and the
@@ -238,25 +239,65 @@ const BASE_MAX_SPEED = player.maxSpeed;
 const world = createWorld();
 let timer = createTimer();
 let score = createScore();
-let board: HighScore[] = loadBoard();
+const garage = new Garage(isBlessed);
+const pad = new PadInput();
+let padActive = false;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const menuIdle = new MenuIdle();
+let showcase: AttractRide | undefined;
+let showcasePaint = 0;
+let nameCursor = -1;
+let board: HighScore[] = [];
 let modeIndex = loadModeIndex();
-// Both tours ride from the title screen; the last pick persists.
-let selectedTour: TourId = loadSelectedTour();
+let challenge = NAPPLET ? null : consumeChallenge();
+let selection: Selection = challenge?.race.day ? 'daily' : challenge?.race.tour ?? loadSelectedTour();
+let selectedTour: TourId = selection === 'daily' ? 'grand' : selection;
+let race: Race = { tour:selectedTour, mode:modeIndex, seed:0 };
+let recorder = new GhostRecorder();
+let rivalGhost: Ghost | null = null;
+let recorded: Ghost | null = null;
+let livery: string | undefined;
+let menuKey = '';
+let resultNotice = '';
+let cupWins = 0;
+let paintEarned: string[] = [];
+let legStart = createScore();
+let medals: number[] = [];
+function regionalGoal(): string {
+  if (race.tour !== 'grand' || race.day || challenge || state.cheated) return '';
+  const i = state.lastStageIndex;
+  if (i === 0 && score.roses > 0) return '★  ROSE COLLECTED';
+  return (garage.medals.has(i) ? '★  ' : '☆  ') + REGIONAL_GOALS[i].goal.toUpperCase();
+}
+let previousBest = 0;
+let runName = '';
+
+// Keep keyboard activation on a tabbed button, but a mouse selection should
+// still let Enter launch the race advertised by the primary button.
+el('lobby').addEventListener('click', event => {
+  const button = event.target instanceof Element ? event.target.closest('button') : null;
+  if (event.detail && button?.matches('[data-race], [data-mode], #prev-tour, #next-tour')) button.blur();
+});
 
 function cycleMode(step: number): void {
+  if (selection === 'daily' || challenge) return;
   modeIndex = (modeIndex + step + MODES.length) % MODES.length;
   saveModeIndex(modeIndex);
   playSfx('combo', 0.8, 1 + modeIndex * 0.12);
 }
 
-// The three tours in title-screen order (selector layout, T-key cycling).
-const TOUR_ORDER = ['grand', 'world', 'stone'] as const;
-
-function selectTour(tour: TourId): void {
-  if (tour === selectedTour) return;
-  selectedTour = tour;
-  saveSelectedTour(tour);
+function selectTour(tour: Selection): void {
+  if (tour === selection && !challenge) return;
+  challenge = null;
+  menuKey = '';
+  selection = tour;
+  selectedTour = tour === 'daily' ? 'grand' : tour;
+  if (tour !== 'daily') saveSelectedTour(tour);
   playSfx('combo', 0.8, tour === 'world' ? 1.35 : tour === 'stone' ? 0.7 : 1);
+  if (state.store) void ensureTourArt(state.store, selectedTour);
+}
+function cycleTour(step:number): void {
+  selectTour(TOURS[(TOURS.indexOf(selection) + step + TOURS.length) % TOURS.length]);
 }
 
 const state = {
@@ -313,8 +354,6 @@ const state = {
   lastPlusAt: -1, // state.time of the last + press (cheat chord detection)
   btc: {} as BtcSnapshot, // block height + price stamped onto saved scores
   titleNotice: { text: '', until: 0 }, // transient identity/publish notice on the title
-  globalBoard: [] as GlobalScore[],
-  boardFlip: false, // title board alternates local / gamestr
   sparks: [] as Spark[],
   fireworks: [] as FireworkParticle[],
   flash: 0, // brief flash on pickup
@@ -355,8 +394,9 @@ const state = {
   stageFlowPeak: 0,
   stageResults: [] as StageResult[],
   rivalIntro: 0,
-  rivalResult: null as RivalResult | null,
-  rivalResultTime: 0,
+  rivalResult: null as DuelResult | null,
+  checkpoint: '',
+  checkpointDetail: '',
 };
 
 interface Spark {
@@ -607,6 +647,7 @@ function drawSparks(ctx2: CanvasRenderingContext2D): void {
   ctx2.globalAlpha = 1;
 }
 
+let previousSteer = 0;
 const input: DriveInput = { left: false, right: false, throttle: true, brake: false, flick: 0 };
 const keyboard = new KeyboardDriveState();
 // The counter-steer flick that breaks the tyres loose (flick.ts). Fed the net
@@ -626,8 +667,7 @@ let renderScale = 1;
  * Hard ceiling on the drawing buffer, in pixels. Canvas2D rasterises every
  * one of them ~twice a frame; a Retina Mac window is 3200×1800 = 5.8M px and
  * that IS the slowdown. ~2.3M keeps full-HD-class sharpness; past the cap we
- * render smaller and let the browser upscale — with `image-rendering:
- * pixelated`, which on this art reads as MORE chunky-authentic, not less.
+ * render smaller and let the browser upscale the road smoothly.
  */
 const MAX_BACKING_PX = 2_300_000;
 
@@ -642,13 +682,17 @@ const MAX_BACKING_PX = 2_300_000;
  *  START a notch down: "slow to start" was the first seconds spent janking
  *  through four step-downs from full scale — a phone with real headroom earns
  *  full resolution back within seconds via the probe instead. */
-let quality = matchMedia('(pointer: coarse)').matches ? 0.7 : 1;
+let quality = matchMedia('(pointer: coarse)').matches && devicePixelRatio > 1 ? 0.7 : 1;
 const Q_MIN = 0.5; // floor: quarter the pixels of full scale
 const Q_STEP = 0.84; // ~30% fewer pixels per step down
 /** Frame-time thresholds, ms. Down when sustained above JANK; up only when
  *  sustained below FAST — the gap is the hysteresis that stops ping-ponging
  *  (after a step down a borderline device lands between the two and stays). */
-const Q_JANK_MS = 34;
+const Q_JANK_MS = 25;
+const Q_PRESSURE = 14;
+// A rotated canvas turns every horizontal road strip into an antialiased
+// polygon. Protect the steering cadence before cutting texture detail.
+let bankCamera = true;
 const Q_FAST_MS = 20;
 let qJank = 0; // recent over-budget frames
 let qFast = 0; // consecutive comfortably-fast frames
@@ -675,26 +719,30 @@ function adaptQuality(frameMs: number, now: number): void {
   // Ignore hiccups that are not rendering load: tab switches, huge GC pauses.
   if (document.visibilityState !== 'visible' || frameMs > 250) return;
   if (frameMs > Q_JANK_MS) {
-    qJank += 1;
+    qJank += frameMs > 40 ? 2 : 1;
     qFast = 0;
   } else {
-    qJank = Math.max(0, qJank - 2);
+    qJank = Math.max(0, qJank - 0.75);
     if (frameMs < Q_FAST_MS) qFast += 1;
     else qFast = 0;
   }
-  if (qJank >= 20 && quality > Q_MIN) {
+  if (qJank >= Q_PRESSURE && bankCamera && Math.abs(state.camRoll) >= .0005) {
+    bankCamera = false;
+    qJank = 0;
+    qFast = 0;
+  } else if (qJank >= Q_PRESSURE && quality > Q_MIN) {
     quality = Math.max(Q_MIN, quality * Q_STEP);
     qJank = 0;
     qFast = 0;
     // A step up that promptly janks back down was a failed probe — demand a
     // longer proof of headroom next time, and after two failures stop probing
     // above the level that actually holds.
-    if (now - qLastUp < 5000) {
+    if (qLastUp && now - qLastUp < 5000) {
       qUpNeed = Math.min(qUpNeed * 2, 7200);
       qProbeFails += 1;
       if (qProbeFails >= 2) qCeil = quality;
     }
-  } else if (qJank >= 20 && !lowDetail) {
+  } else if (qJank >= Q_PRESSURE && !lowDetail) {
     lowDetail = true; // pinned at the floor and still janking: ditch textures
     qJank = 0;
     qFast = 0;
@@ -724,14 +772,16 @@ function resize(): void {
   // for a frame right after attach / an orientation change).
   const cssW = rect.width || window.innerWidth;
   const cssH = rect.height || window.innerHeight;
-  const budget = Math.min(1, Math.sqrt(MAX_BACKING_PX / Math.max(1, cssW * cssH * dpr * dpr)));
-  const scale = dpr * budget * quality;
+  const cap = showcase ? 1_000_000 : MAX_BACKING_PX;
+  const budget = Math.min(1, Math.sqrt(cap / Math.max(1, cssW * cssH * dpr * dpr)));
+  const tier = state.phase === 'playing' ? quality : 1;
+  const scale = dpr * budget * tier;
   const nw = Math.max(1, Math.round(cssW * scale));
   const nh = Math.max(1, Math.round(cssH * scale));
   if (canvas.width !== nw || canvas.height !== nh) {
     canvas.width = nw;
     canvas.height = nh;
-    canvas.style.imageRendering = budget * quality < 0.999 ? 'pixelated' : '';
+    canvas.style.imageRendering = state.phase === 'playing' && budget * tier < 0.999 ? 'pixelated' : '';
   }
   renderScale = scale;
   W = nw;
@@ -792,6 +842,7 @@ function releaseActiveTouchControl(pointerId: number): void {
 }
 
 function clearTouchInput(): void {
+  if (!touchSteer && !touchBrake && !activeTouchControls.size) return;
   touchSteer = 0;
   touchBrake = false;
   activeTouchControls.clear();
@@ -841,7 +892,14 @@ function syncDomState(): void {
   // Guard the writes: re-setting an attribute to its current value every frame
   // still dirties style in some engines, and this runs 60+ times a second.
   const { body } = document;
-  if (body.dataset.phase !== state.phase) body.dataset.phase = state.phase;
+  // This is a display mode only. The race lifecycle stays parked on title.
+  const phase = showcase ? 'attract' : state.phase;
+  const changed = body.dataset.phase !== phase;
+  if (changed) {
+    body.dataset.phase = phase;
+    recoveryRefreshAt = 0;
+  }
+  if (changed || state.phase === 'title' || state.phase === 'gameover') syncCabinet();
   // While the high-score keyboard owns the lower screen, keep the floating
   // SUPPORT button out of the way (CSS hides it on data-naming).
   const naming = state.phase === 'gameover' && state.qualifies ? '1' : '';
@@ -941,10 +999,12 @@ const donateCopies = Array.from(document.querySelectorAll<HTMLButtonElement>('.d
 function openDonate(): void {
   if (!donateOverlay) return;
   donateOverlay.hidden = false;
+  donateClose?.focus({preventScroll:true});
   document.body.classList.add('donate-open');
 }
 function closeDonate(): void {
   if (!donateOverlay) return;
+  (document.activeElement as HTMLElement | null)?.blur();
   donateOverlay.hidden = true;
   document.body.classList.remove('donate-open');
 }
@@ -1004,7 +1064,95 @@ donateOverlay?.addEventListener('click', e => { if (e.target === donateOverlay) 
 // The donkey says thank you in person — same recorded lines as the ledger.
 const THANKS_VOICES = [assetUrl('sfx/thanks-fren.m4a'), assetUrl('sfx/thanks-legend.m4a')];
 for (const url of THANKS_VOICES) preloadVoiceClip(url);
-initV4v({ onPaid: () => playVoiceClip(THANKS_VOICES[Math.floor(Math.random() * THANKS_VOICES.length)]) });
+el('patron').onclick = () => {
+  if (!thankPatron()) { label('patron','Storage unavailable'); return; }
+  garage.equip(PATRON);
+  playVoiceClip(THANKS_VOICES[Math.floor(Math.random() * THANKS_VOICES.length)]);
+  closeDonate();
+  setTitleNotice('THANK YOU, FREN  ·  ROSE GOLD EQUIPPED');
+};
+
+const pit = new Paddock(garage, () => state.store, NAPPLET, () => padActive ? 'pad' : isTouch ? 'touch' : 'keys');
+el('ride').onclick = () => startRun();
+el('logo').onclick = () => { selectTour('stone'); startRun(); };
+el('identity').onclick = toggleIdentity;
+el('prev-tour').onclick = () => cycleTour(-1);
+el('next-tour').onclick = () => cycleTour(1);
+for (const tour of TOURS) {
+  document.querySelector<HTMLButtonElement>(`[data-race="${tour}"]`)!.onclick = () => selectTour(tour);
+}
+document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b,i) => { b.onclick = () => cycleMode(i - modeIndex); });
+for (const page of ['boards','garage','guide'] as const) el(page).onclick = () => pit.open(page,selection);
+el('retry').onclick = () => retryRun();
+el('menu').onclick = () => returnToTitle();
+el('challenge').onclick = () => { void shareResult(true); };
+el('share').onclick = () => { void shareResult(false); };
+
+let resultKey = '';
+let menuIdentity: Identity | null = null;
+let menuIdentityAt = 0;
+// A shared cabinet asks once per player per session.
+let callsign: Identity | null = null;
+el('change-rider').onclick = () => {
+  callsign = null;
+  el('change-rider').hidden = true;
+  label('pit-hint','Enter a name after your next top five ride');
+};
+function syncCabinet(): void {
+  const title = state.phase === 'title' && !showcase;
+  const result = state.phase === 'gameover' && !state.qualifies;
+  const lobby = el('lobby');
+  if (lobby.hidden === title) lobby.hidden = !title;
+  if (el('results').hidden === result) el('results').hidden = !result;
+  if (title) {
+    if (!menuIdentity || !menuKey || state.time >= menuIdentityAt) {
+      menuIdentity = getIdentity();
+      menuIdentityAt = state.time + .5;
+    }
+    const identity = menuIdentity;
+    const key = [selection, modeIndex, identity.mode, identity.name, padActive, Math.floor(Date.now()/86400000)].join('|');
+    if (key !== menuKey) {
+      showMenu({tour:selection, mode:modeIndex, identity, challenge, pad:padActive, napplet:NAPPLET, touch:isTouch});
+      const same = callsign?.pubkey === identity.pubkey && callsign.mode === identity.mode;
+      el('change-rider').hidden = !same;
+      if (same && callsign) label('change-rider',callsign.name + '  ·  Change callsign');
+      label('support-btn','♥ SUPPORT');
+      menuKey = key;
+    }
+    const notice = state.time < state.titleNotice.until ? state.titleNotice.text : '';
+    if (el('title-notice').hidden === !!notice) el('title-notice').hidden = !notice;
+    label('title-notice', notice);
+  }
+  if (result && state.summary) {
+    if (resultKey !== state.runId) {
+      showResult({ summary:state.summary, race, grade:overallGrade(state.stageResults.filter(Boolean)),
+        wins:cupWins, duels:world.rivalResults, medals:medals.length, bonus:state.finishBonus, best:previousBest,
+        finalLeg:!!race.day || state.lastStageIndex === levelCount() - 1,
+        target:race.day || state.lastStageIndex === levelCount() - 1 ? state.finishDistance : (state.lastStageIndex + 1) * STAGE_M,
+        paint:paintEarned, friend:challenge, cheated:state.cheated, share:!NAPPLET && !state.cheated,
+        ghost:!!recorded && !challenge, personal:state.runIdentity?.mode === 'nostr' });
+      const pb = !state.cheated && !challenge && state.summary.score > previousBest;
+      label('support-btn', pb ? '♥ SUPPORT THE RIDE' : '♥ SUPPORT');
+      resultKey = state.runId;
+    }
+    label('result-status',resultNotice || state.submitStatus);
+  }
+}
+
+async function shareResult(link: boolean): Promise<void> {
+  if (!state.summary || !state.runIdentity || state.cheated || NAPPLET || (link && (!recorded || challenge))) return;
+  const id = state.runId;
+  const rider = { ...state.runIdentity, name: runName || state.runIdentity.name };
+  const duel = world.rivalResults.length ? `${cupWins} / ${world.rivalResults.length} DUELS WON` : '';
+  try {
+    const notice = link && recorded && !challenge ? await shareChallenge(recorded,rider)
+      : await shareRaceCard(race,state.summary,duel,rider,state.store?.get('title-art')?.canvas);
+    if (id === state.runId) resultNotice = notice;
+  } catch {
+    if (id === state.runId) resultNotice = 'Could not share this ride. Try again.';
+  }
+}
+
 
 for (const button of touchControlButtons) {
   button.addEventListener('pointerdown', e => {
@@ -1041,7 +1189,10 @@ window.addEventListener('pointercancel', e => releaseActiveTouchControl(e.pointe
 // end events — drop EVERY held input so steering can never latch on, and hold
 // the run so nobody rides blind into the clock while they're away.
 function clearAllInput(): void {
+  previousSteer = 0;
+  resetFlick(flick);
   keyboard.clear();
+  pad.clearDrive();
   input.left = false;
   input.right = false;
   input.brake = false;
@@ -1049,6 +1200,7 @@ function clearAllInput(): void {
   clearTouchInput();
 }
 function onFocusLost(): void {
+  dismissShowcase();
   clearAllInput();
   if (state.phase === 'playing') state.paused = true;
 }
@@ -1056,6 +1208,7 @@ window.addEventListener('blur', onFocusLost);
 window.addEventListener('pagehide', onFocusLost);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) onFocusLost();
+  else menuIdle.reset();
 });
 
 // Diagonal-based UI scale so text is legible in both portrait and landscape.
@@ -1085,6 +1238,26 @@ function vibrate(pattern: number | number[]): void {
 
 function onKeyDown(e: KeyboardEvent): void {
   const k = e.key.toLowerCase();
+  if (document.getElementById('signet-login-dialog')?.getClientRects().length) return;
+  padActive = false;
+  if (pit.screen) {
+    if (k === 'escape') pit.close();
+    if (k === 'm') pit.navigate(PAD.garage);
+    if (k === 'y') pit.navigate(PAD.boards);
+    if (k === 'arrowleft' || k === 'arrowright') pit.navigate(k === 'arrowleft' ? PAD.left : PAD.right);
+    if (k === 'enter' && document.activeElement === el('close-pit') && pit.screen === 'garage') {
+      e.preventDefault();
+      pit.navigate(PAD.accept);
+    }
+    return;
+  }
+  if (e.target instanceof HTMLButtonElement && (k === 'enter' || k === ' ')) {
+    // Preserve native Tab + Enter activation. After a pointer selection,
+    // Enter should launch the selected tour, not change it a second time.
+    if (state.phase !== 'title' || !e.target.closest('#lobby') || e.target.matches(':focus-visible')) return;
+    e.preventDefault();
+  }
+  if (e.repeat && (k === 'escape' || k === 'enter' || k === ' ' || k === '+')) return;
   // While the support modal is open it owns the keyboard: Escape/Enter close it,
   // and nothing leaks through to start a run behind it.
   if (donateOverlay && !donateOverlay.hidden) {
@@ -1129,8 +1302,10 @@ function onKeyDown(e: KeyboardEvent): void {
     else if (k === 'arrowright' || k === 'd') { unlockAudio(); cycleMode(1); }
     else if (k === 'arrowup' || k === 'arrowdown' || k === 't') {
       unlockAudio();
-      const step = k === 'arrowup' ? TOUR_ORDER.length - 1 : 1; // up cycles back
-      selectTour(TOUR_ORDER[(TOUR_ORDER.indexOf(selectedTour) + step) % TOUR_ORDER.length]);
+      cycleTour(k === 'arrowup' ? -1 : 1);
+    } else if (k === 'g') { pit.open('garage',selection);
+    } else if (k === 'l') { pit.open('boards',selection);
+    } else if (k === 'h') { pit.open('guide',selection);
     } else if (k === 'n') { unlockAudio(); toggleIdentity(); }
   } else if (state.phase === 'gameover') handleGameOverKey(e.key);
   // While typing a name, M is a letter — don't hijack it for mute.
@@ -1145,14 +1320,7 @@ function onKeyUp(e: KeyboardEvent): void {
   // would stay "down" forever and the bike would grind into the verge. When
   // the Cmd key itself comes up, drop everything held.
   if (k === 'meta') keyboard.clear();
-  else {
-    const steeringReleased = isSteeringCode(e.code);
-    keyboard.release(e.code);
-    // Keyboard steering should stop when the physical key comes up. Retain a
-    // hint of bike weight, but kill the long lateral coast that read as a stuck
-    // key. Other control sources still use the normal analogue physics path.
-    if (steeringReleased && keyboard.direction() === 0 && state.phase === 'playing') player.vx *= 0.12;
-  }
+  else keyboard.release(e.code);
 }
 window.addEventListener('keydown', onKeyDown);
 window.addEventListener('keyup', onKeyUp);
@@ -1165,83 +1333,27 @@ function canvasPoint(clientX: number, clientY: number): { x: number; y: number }
   return { x: (clientX - rect.left) * sx, y: (clientY - rect.top) * sy };
 }
 
-// Vertical bands of the title-screen tour selector, difficulty selector and
-// the identity (guest/nostr) row (fractions of H). Render + tap-zones share
-// these so a tap always lands on what the rider sees.
-// Title-screen menu geometry, published by renderTitle each frame so the tap
-// zones land exactly on the rows the rider sees. Kept in device pixels (u-scaled,
-// so tight in both orientations) rather than fixed H-fractions.
-let titleMenuX = 0;
-let titleMenuW = 0;
-let titleTourY = 0;
-let titleModeY = 0;
-let titleIdentY = 0;
-// The logo's baseline and cap height — the SECRET tap zone. Tapping/clicking
-// the "HANG ON, FREN" logo itself launches the prehistoric level.
-let titleLogoY = 0;
-let titleLogoSize = 0;
+function pressNameKey(key: KeyRect): void {
+  if (key.act === 'char' && key.ch) state.nameValue = appendChar(state.nameValue, key.ch);
+  else if (key.act === 'space') state.nameValue = appendChar(state.nameValue, ' ');
+  else if (key.act === 'del') state.nameValue = backspace(state.nameValue);
+  else if (key.act === 'ok') confirmGameOver();
+}
 
 function pointerAction(clientX: number, clientY: number): void {
-  // Tap advances title; during play it is handled by steering zones.
-  if (state.phase === 'title') {
-    // Tapping the tour row picks that tour; the difficulty row picks that
-    // mode; the identity row toggles guest/nostr; anywhere else starts the run.
-    const { x, y } = canvasPoint(clientX, clientY);
-    const u = uiScale();
-    // The old secret handshake lives on as lore: tap/click the logo itself and
-    // the timeline breaks straight into the 600B YEARS BC tour (a quick-start —
-    // the persisted tour selection is untouched).
-    if (
-      titleLogoSize > 0
-      && y > titleLogoY - titleLogoSize * 0.95 && y < titleLogoY + titleLogoSize * 0.25
-      && Math.abs(x - W / 2) < W * 0.42
-    ) {
-      startRun('stone');
-      return;
-    }
-    if (y > titleTourY - 30 * u && y < titleTourY + 22 * u) {
-      // Three tours across the cabinet — pick by thirds.
-      const frac = titleMenuW > 0 ? (x - titleMenuX) / titleMenuW : x / W;
-      selectTour(TOUR_ORDER[clamp(Math.floor(frac * TOUR_ORDER.length), 0, TOUR_ORDER.length - 1)]);
-      return;
-    }
-    if (y > titleModeY - 30 * u && y < titleModeY + 22 * u) {
-      const frac = titleMenuW > 0 ? (x - titleMenuX) / titleMenuW : x / W;
-      const picked = clamp(Math.floor(frac * MODES.length), 0, MODES.length - 1);
-      if (picked !== modeIndex) {
-        modeIndex = picked;
-        saveModeIndex(modeIndex);
-        playSfx('combo', 0.8, 1 + modeIndex * 0.12);
-      }
-      return;
-    }
-    if (y > titleIdentY - 18 * u && y < titleIdentY + 14 * u) {
-      toggleIdentity();
-      return;
-    }
-    startRun();
-    return;
-  }
   // A tap on the victory tableau skips ahead to the score card.
   if (state.phase === 'victory') {
     state.phase = 'gameover';
     return;
   }
   if (state.phase !== 'gameover' || !state.summary) return;
-  // Not a new best — any tap continues.
-  if (!state.qualifies) {
-    confirmGameOver();
-    return;
-  }
-  // New best: hit-test the on-screen keyboard so touch users can type a name.
+  if (!state.qualifies) return;
   const { x, y } = canvasPoint(clientX, clientY);
   const key = nameKeyAt(nameEntryLayout().rects, x, y);
-  if (!key) return;
-  if (key.act === 'char' && key.ch) state.nameValue = appendChar(state.nameValue, key.ch);
-  else if (key.act === 'space') state.nameValue = appendChar(state.nameValue, ' ');
-  else if (key.act === 'del') state.nameValue = backspace(state.nameValue);
-  else if (key.act === 'ok') confirmGameOver();
+  nameCursor = -1;
+  if (key) pressNameKey(key);
 }
+
 function updateTouchFromEvent(touches: TouchList): void {
   touchSteer = 0;
   touchBrake = false;
@@ -1371,74 +1483,81 @@ scheduleZoomRescue();
 // button or either trigger brakes, and face/Start buttons advance the menus
 // (edge-detected so a held button doesn't machine-gun through screens).
 
-const PAD_DEADZONE = 0.3;
-let padPrevMenu = false;
-let padPrevLeft = false;
-let padPrevRight = false;
-
-interface PadState {
-  steer: number; // -1..1
-  brake: boolean;
-  menu: boolean; // any "advance" button held
-  left: boolean;
-  right: boolean;
-}
-
-function readGamepad(): PadState {
-  const out: PadState = { steer: 0, brake: false, menu: false, left: false, right: false };
+function pollPad(): void {
   let pads: readonly (Gamepad | null)[] = [];
-  // getGamepads throws SecurityError inside frames without the gamepad permission.
-  try { if (typeof navigator.getGamepads === 'function') pads = navigator.getGamepads(); } catch { /* no pads */ }
-  for (const pad of pads) {
-    if (!pad || !pad.connected) continue;
-    const x = pad.axes[0] ?? 0;
-    if (Math.abs(x) > PAD_DEADZONE) {
-      out.steer += x;
-      if (x < 0) out.left = true;
-      else out.right = true;
+  try { pads = navigator.getGamepads?.() ?? []; } catch { /* sandboxed frame */ }
+  const edge = pad.sample(pads);
+  // A phone controller and a napplet shell pad use this same input path.
+  // Wait for neutral so a stick crossing two thresholds in a single motion
+  // cannot wake the cabinet and then change the difficulty.
+  if (state.phase === 'title' && (pad.held || pads.some(p => p?.connected &&
+    (p.buttons.some(b => b.pressed) || Math.abs(p.axes[0]) > .24 || Math.abs(p.axes[1]) > .24)))) {
+    if (dismissShowcase()) {
+      padActive = true;
+      padWakeHeld = true;
     }
-    if (pad.buttons[14]?.pressed) { out.steer -= 1; out.left = true; }
-    if (pad.buttons[15]?.pressed) { out.steer += 1; out.right = true; }
-    if (pad.buttons[0]?.pressed || pad.buttons[2]?.pressed || pad.buttons[6]?.pressed || pad.buttons[7]?.pressed) out.brake = true;
-    for (const bi of [0, 1, 2, 3, 9]) if (pad.buttons[bi]?.pressed) out.menu = true;
+    if (padWakeHeld) return;
+  } else padWakeHeld = false;
+  if (!edge || document.hidden || document.getElementById('signet-login-dialog')?.getClientRects().length) return;
+  padActive = true;
+  const accept = edge & (PAD.accept | PAD.start);
+  if (donateOverlay && !donateOverlay.hidden) {
+    if (edge & (PAD.back | PAD.start)) closeDonate();
+    else {
+      const choices = Array.from(donateOverlay.querySelectorAll<HTMLElement>('button, a')).filter(b => b.offsetWidth);
+      const index = choices.indexOf(document.activeElement as HTMLElement);
+      const step = edge & (PAD.up | PAD.left) ? -1 : 1;
+      if (edge & PAD.accept) choices[index]?.click();
+      else choices[(Math.max(index,0) + step + choices.length) % choices.length]?.focus();
+    }
+    return;
   }
-  out.steer = clamp(out.steer, -1, 1);
-  return out;
-}
-
-/** Menu navigation from a pad (title / game-over), edge-triggered. */
-function pollPadMenu(): void {
-  const pad = readGamepad();
-  const menuEdge = pad.menu && !padPrevMenu;
-  const leftEdge = pad.left && !padPrevLeft;
-  const rightEdge = pad.right && !padPrevRight;
-  padPrevMenu = pad.menu;
-  padPrevLeft = pad.left;
-  padPrevRight = pad.right;
+  if (pit.screen) return pit.navigate(edge);
   if (state.phase === 'title') {
-    if (leftEdge) cycleMode(-1);
-    if (rightEdge) cycleMode(1);
-    if (menuEdge) startRun();
-  } else if (state.phase === 'gameover' && menuEdge && !state.qualifies) {
-    // While typing a high-score name the pad can't confirm — that stays on
-    // Enter / the on-screen OK so a held button can't wipe the entry.
-    confirmGameOver();
+    if (edge & PAD.left) cycleMode(-1);
+    if (edge & PAD.right) cycleMode(1);
+    if (edge & (PAD.up | PAD.prev)) cycleTour(-1);
+    if (edge & (PAD.down | PAD.next)) cycleTour(1);
+    if (edge & PAD.garage) pit.open('garage',selection);
+    else if (edge & PAD.boards) pit.open('boards',selection);
+    else if (edge & PAD.back) pit.open('guide',selection);
+    else if (edge & PAD.select) openDonate();
+    else if (accept) startRun();
+  } else if (state.phase === 'playing') {
+    if (edge & PAD.start) setPaused(!state.paused);
+    else if (state.paused && (edge & PAD.back)) quitRun();
+    else if (state.paused && accept) setPaused(false);
+  } else if (state.phase === 'victory' && accept) {
+    state.phase = 'gameover';
+  } else if (state.phase === 'gameover' && state.qualifies) {
+    const keys = nameEntryLayout().rects;
+    if (nameCursor < 0) nameCursor = keys.length - 1;
+    const dx = Number(!!(edge & PAD.right)) - Number(!!(edge & PAD.left));
+    const dy = Number(!!(edge & PAD.down)) - Number(!!(edge & PAD.up));
+    if (dx || dy) nameCursor = moveCursor(keys, nameCursor, dx, dx ? 0 : dy);
+    if (edge & PAD.start) confirmGameOver();
+    else if (edge & PAD.accept) pressNameKey(keys[nameCursor]);
+    else if (edge & PAD.back) state.nameValue = backspace(state.nameValue);
+  } else if (state.phase === 'gameover') {
+    if (accept) retryRun();
+    else if (edge & PAD.back) returnToTitle();
+    else if (edge & PAD.garage && !el('challenge').hidden) el('challenge').click();
+    else if (edge & PAD.boards) el('share').click();
+    else if (edge & PAD.select) openDonate();
   }
 }
 
 function readInput(): void {
-  const buttonSteer = controlButtonSteer();
-  const pad = readGamepad();
-  // The on-screen buttons are the deliberate control, so they win outright over
-  // the canvas tap-zones — otherwise a stray thumb resting in the right half of
-  // the screen would silently cancel a left-button press (and vice versa).
-  const touch = buttonSteer !== 0 ? buttonSteer : touchSteer;
-  const steer = clamp(touch + pad.steer, -1, 1);
+  const touch = controlButtonSteer() || touchSteer;
   keyboard.applyTo(input);
-  input.left = input.left || steer < 0;
-  input.right = input.right || steer > 0;
-  input.brake = input.brake || touchBrake || isControlSlowActive() || pad.brake;
-  input.throttle = !input.brake; // auto-accelerate; brake overrides
+  const steer = keyboard.direction() || touch || pad.steer;
+  releaseSteer(player, previousSteer, steer);
+  previousSteer = steer;
+  input.left = steer < 0;
+  input.right = steer > 0;
+  input.magnitude = Math.abs(steer);
+  input.brake = input.brake || touchBrake || isControlSlowActive() || !!(pad.drive & PAD.brake);
+  input.throttle = !input.brake;
 }
 
 // ---- run lifecycle ---------------------------------------------------------
@@ -1448,23 +1567,12 @@ function readInput(): void {
 const TOUR_ART_BAIL_MS = 20_000;
 let tourGate = false;
 
-function startRun(tour: TourId = selectedTour): void {
-  // The value-for-value ask sits between the title and the road: every
-  // menu-launched run passes through it, retries go straight back out.
-  if (isV4vOpen() || tourGate) return;
-  // The tour's horizons are not part of the title gate (see tour-art.ts):
-  // start fetching them now so the ask, or a prefetch from the title, covers
-  // the wait; the gate below only holds for whatever is still missing.
-  if (state.store) void ensureTourArt(state.store, tour);
-  if (state.phase === 'title' && shouldAskV4v()) {
-    unlockAudio();
-    openV4v(() => enterRun(tour));
-    return;
-  }
-  enterRun(tour);
-}
-
-function enterRun(tour: TourId): void {
+function startRun(tour: TourId = selectedTour, daily = tour === 'grand' && selection === 'daily'): void {
+  if (dismissShowcase()) return;
+  if (tourGate || pit.screen || (donateOverlay && !donateOverlay.hidden)) return;
+  (document.activeElement as HTMLElement | null)?.blur();
+  const pendingRace = challenge?.race ?? (daily ? dailyRace() : { tour, mode:modeIndex, seed:Date.now() >>> 0 });
+  race = pendingRace;
   const pending = state.store
     ? ensureTourArt(state.store, tour, {
       streamRest: true,
@@ -1515,9 +1623,34 @@ function beginRun(tour: TourId = selectedTour): void {
   player.z = 0;
   player.x = 0;
   player.vx = 0;
+  player.maxSpeed = BASE_MAX_SPEED;
+  player.offRoad = false;
   player.speed = player.maxSpeed * 0.35;
   player.lean = 0;
-  const mode = MODES[modeIndex];
+  player.hair = player.hairVelocity = 0;
+  state.runStartedAt = Date.now();
+  // A download can straddle midnight. Lock the seed to actual launch.
+  if (race.day && !challenge) race = dailyRace(state.runStartedAt);
+  const mode = MODES[race.mode];
+  board = loadBoard(race.day ? 'daily' : tour, race.day);
+  recorder = new GhostRecorder();
+  recorder.sample(0, 0, 0, 0);
+  rivalGhost = challenge ?? (garage.ghost ? bestGhost(race) : null);
+  if (rivalGhost) race = rivalGhost.race;
+  previousBest = bestMetrics(race)?.score ?? 0;
+  cupWins = 0;
+  nameCursor = -1;
+  runName = '';
+  livery = garage.colour;
+  resultNotice = '';
+  resultKey = '';
+  recorded = null;
+  paintEarned = [];
+  state.checkpoint = '';
+  state.checkpointDetail = '';
+  state.tickAccum = 0;
+  state.summary = null;
+  state.qualifies = false;
   // The tour must be active BEFORE the world resets: traffic rosters and
   // scenery kits are resolved through the active tour's stage data.
   setActiveTour(tour);
@@ -1526,11 +1659,14 @@ function beginRun(tour: TourId = selectedTour): void {
   track = tour === 'stone' ? stoneTrack : roadTrack;
   timer = createTimer(DEFAULT_TIMER);
   score = createScore(mode.scoreMul);
+  legStart = { ...score };
+  medals = [];
   world.mods.density = mode.density;
   world.mods.speed = mode.speed;
-  // The Fren rival showdown belongs to the grand tour's opening three regions;
-  // the world tour is the victory lap and the stone age predates the Fren.
-  resetWorld(world, player, track, { rival: tour === 'grand' });
+  world.rng = makeRng(race.seed);
+  world.lastTrailOffset = 0;
+  resetWorld(world, player, track, { rival: tour === 'grand' && !race.day, dailySeed:race.day ? race.seed : undefined });
+  world.pickups.push(...openingPickups(race));
   state.invuln = INVULN_TIME;
   state.wipeout = 0;
   state.spinTimer = 0;
@@ -1543,7 +1679,7 @@ function beginRun(tour: TourId = selectedTour): void {
   // (the nominal distance falls mid-corner — see alignFinishToStraight). The
   // stone track is mostly monster corners, so give the search a longer leash —
   // the nearest straight can be further away than on the Riviera loop.
-  state.finishDistance = alignFinishToStraight(track, finishDistanceM(), 260, tour === 'stone' ? 2600 : 900);
+  state.finishDistance = race.day ? STAGE_M : alignFinishToStraight(track, finishDistanceM(), 260, tour === 'stone' ? 2600 : 900);
   state.outcome = 'time';
   state.finishBonus = 0;
   state.finishTimeLeft = 0;
@@ -1582,9 +1718,12 @@ function beginRun(tour: TourId = selectedTour): void {
   state.stageStartCrashes = 0;
   state.stageFlowPeak = 0;
   state.stageResults = [];
-  state.rivalIntro = tour === 'grand' ? 3.4 : 0;
+  state.rivalIntro = tour === 'grand' || challenge ? 3.2 : 0;
+  if (challenge || race.day) {
+    state.checkpoint = challenge ? 'RACE A FREN' : 'DAILY FREN  /  4.2 KM';
+    state.checkpointDetail = challenge ? `BEAT ${challenge.name}  ·  ${challenge.score.toLocaleString('en-GB')}` : `${race.day}   ·   ONE STAGE   ·   CLASSIC`;
+  }
   state.rivalResult = null;
-  state.rivalResultTime = 0;
   state.stoneAge = tour === 'stone';
   state.tour = tour;
   state.joints = 0;
@@ -1609,7 +1748,6 @@ function beginRun(tour: TourId = selectedTour): void {
     ? crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   state.runIdentity = getIdentity();
-  state.runStartedAt = Date.now();
   state.runFinishedAt = 0;
   state.submitted = false;
   state.submitStatus = '';
@@ -1626,13 +1764,38 @@ function beginRun(tour: TourId = selectedTour): void {
     addPopup(state.popups, '600 BILLION YEARS BC', W / 2, H * 0.38, '#8fe6c4', 2.8);
     addPopup(state.popups, 'TWO CAVEMEN · ONE BROKEN TIMELINE', W / 2, H * 0.45, '#ff9d2e', 3.2);
   }
-  // Patron's blessing: paid within 24 hours → HODL shield armed, nitro lit.
-  if (isBlessed()) {
-    state.shield = true;
-    state.boost = ROSE_BOOST_TIME;
-    addPopup(state.popups, "🙏 PATRON'S BLESSING", W / 2, H * 0.52, '#ffd84a', 2.6);
-    addPopup(state.popups, 'HODL SHIELD ARMED · NITRO LIT', W / 2, H * 0.58, '#8fd0ff', 2.6);
+}
+
+// ---- race verdict -----------------------------------------------------------
+
+function settleRace(summary: RunSummary): void {
+  state.summary = summary;
+  // Challenge replays are informal matches. A shared seed or a level skip
+  // can never unlock paint, become a PB, or put a rider on a ranked board.
+  if (state.cheated || challenge) {
+    state.qualifies = false;
+    return;
   }
+  recorded = recorder.finish(race, summary);
+  saveResult(race, summary, recorded);
+  paintEarned = garage.award(summary, cupWins, !!race.day, medals);
+  state.qualifies = summary.score > 0 && qualifies(board, summary.score);
+  if (state.qualifies && callsign && state.runIdentity?.mode === callsign.mode && state.runIdentity.pubkey === callsign.pubkey) {
+    saveCallsign(callsign.name);
+  } else if (state.qualifies && padActive) nameCursor = nameEntryLayout().rects.length - 1;
+}
+
+function returnToTitle(): void {
+  if (state.phase !== 'gameover' || state.qualifies) return;
+  state.phase = 'title';
+  menuKey = '';
+  challenge = null;
+  (document.activeElement as HTMLElement | null)?.blur();
+}
+
+function retryRun(): void {
+  if (state.phase !== 'gameover' || state.qualifies) return;
+  startRun(state.tour, !!race.day);
 }
 
 // ---- gamestr submission ------------------------------------------------------
@@ -1649,7 +1812,12 @@ function setTitleNotice(text: string, seconds = 4): void {
  */
 function submitRunScore(playerName?: string): void {
   if (state.submitted || !state.summary) return;
-  // A cheated run (++ level skip) never leaves the machine: local board only.
+  if (challenge || NAPPLET) {
+    state.submitted = true;
+    state.submitStatus = challenge ? 'FRIENDLY MATCH  ·  UNRANKED' : 'LOCAL RIDE';
+    if (!challenge && !state.cheated && playerName) renameGuest(playerName);
+    return;
+  }
   if (state.cheated) {
     state.submitted = true;
     state.submitStatus = 'CHEAT USED — SCORE NOT SENT TO GAMESTR';
@@ -1657,17 +1825,25 @@ function submitRunScore(playerName?: string): void {
     return;
   }
   state.submitted = true;
-  const identity = state.runIdentity ?? getIdentity();
+  let identity = state.runIdentity ?? getIdentity();
   const name = playerName ?? identity.name;
-  if (identity.mode === 'guest' && playerName) renameGuest(playerName);
+  if (identity.mode === 'guest' && playerName) {
+    // The first callsign creates a guest profile. Pin the new key only if
+    // the selected rider hasn't changed since launch.
+    const current = getIdentity();
+    if (current.mode === 'guest' && current.pubkey === identity.pubkey) {
+      renameGuest(playerName);
+      identity = state.runIdentity = getIdentity();
+    }
+  }
   state.submitStatus = 'CLAIMING ON GAMESTR…';
   const summary = state.summary;
   // Capture this completed run before any asynchronous work or a new run.
   const options = {
     runId: state.runId,
     playerName: name,
-    level: stageIndexAt(summary.distanceM) + 1,
-    tour: state.tour,
+    level: race.day ? 1 : stageIndexAt(summary.distanceM) + 1,
+    tour: race.day ? 'daily' as const : state.tour,
     startedAt: state.runStartedAt,
     finishedAt: state.runFinishedAt || Date.now(),
     endedBy: state.outcome,
@@ -1677,6 +1853,8 @@ function submitRunScore(playerName?: string): void {
       ...options, btcBlock: btc.block, btcUsdCents: btc.usdCents,
     }, identity))
     .then(result => {
+      if (result && result.status !== 'rejected') void fetchGlobalBoard(5, true, options.tour).catch(() => undefined);
+      if (state.runId !== options.runId) return;
       // Each outcome gets its own words: "the service refused", "the service
       // never heard about it" and "published as a different key" are different
       // failures, and blurring them cost days of silent score loss once.
@@ -1688,14 +1866,10 @@ function submitRunScore(playerName?: string): void {
             ? `SCORE ON GAMESTR ✓  ${result.ok}/${result.total} relays${state.stoneAge ? ' — BC BOARD' : ''}`
             : 'SCORE ACCEPTED — PUBLISHING SOON';
       setTitleNotice(state.submitStatus);
-      if (result !== null && result.status !== 'rejected') {
-        void fetchGlobalBoard(5, true)
-          .then(board => { state.globalBoard = board; })
-          .catch(() => undefined);
-      }
     })
     .catch((error: unknown) => {
-      state.submitStatus = error instanceof ScoreSigningError
+      if (state.runId !== options.runId) return;
+      state.submitStatus = identity.mode === 'nostr' && error instanceof ScoreSigningError
         ? error.saved ? 'PERSONAL SCORE KEPT LOCAL — RECONNECT NOSTR' : 'PERSONAL SCORE LOCAL — RETRY COULD NOT BE SAVED'
         : 'SCORE KEPT LOCAL';
       setTitleNotice(state.submitStatus);
@@ -1730,6 +1904,7 @@ let recoveryRefreshAt = 0;
 let recoveryNotice: { pubkey: string; runId: string; text: string } | null = null;
 function refreshRecoveryControls(): void {
   const receipts = pendingPersonalScores();
+  if (!receipts.length) { recoveryPanel.hidden = true; return; }
   const identity = getIdentity();
   const ownReceipts = receipts.filter(receipt => identity.mode === 'nostr' && receipt.pubkey === identity.pubkey);
   const own = ownReceipts.find(receipt => receipt.options.runId === selectedSavedRun) ?? ownReceipts[0];
@@ -1747,7 +1922,7 @@ function refreshRecoveryControls(): void {
   savedRunSelect.value = selectedSavedRun;
   savedRunSelect.hidden = ownReceipts.length < 2;
   savedRunSelect.disabled = recoveryBusy;
-  recoveryPanel.hidden = receipts.length === 0 || (state.phase !== 'title' && state.phase !== 'gameover') || state.qualifies || isV4vOpen();
+  recoveryPanel.hidden = receipts.length === 0 || (state.phase !== 'title' && state.phase !== 'gameover') || state.qualifies || !!pit.screen || document.body.classList.contains('donate-open');
   retryButton.hidden = !own;
   const pending = !!own && personalScoreIsPending(own.pubkey, own.options.runId);
   retryButton.disabled = recoveryBusy || pending;
@@ -1842,14 +2017,15 @@ function toggleIdentity(): void {
  * last leg). The normal checkpoint/finish logic fires off the new distance next
  * frame, so region, music, clock bonus and popups all turn over as usual. No
  * distance points are awarded for the skipped road, and the run is flagged so
- * it never claims on gamestr — the local board is as far as a cheat travels.
+ * it stays out of all standings, records and rewards.
  */
 function skipLevelCheat(): void {
   if (state.phase !== 'playing' || state.paused) return;
-  const target = Math.min((stageIndexAt(score.distance) + 1) * STAGE_M, finishDistanceM());
+  const target = Math.min((stageIndexAt(score.distance) + 1) * STAGE_M, state.finishDistance);
   const firstUse = !state.cheated;
   state.cheated = true;
   score.distance = target;
+  player.z = (target * 100) % track.length;
   // Keep the world's odometer in step: traffic rosters and scenery hitboxes
   // resolve off it, and a lagging odometer would mismatch the drawn region.
   world.odometerM = target;
@@ -1871,6 +2047,7 @@ function quitRun(): void {
   state.hitStop = 0;
   state.impactFlash = false;
   state.phase = 'title';
+  menuKey = '';
   startMusic(MUSIC_URL); // the title always rides the main theme
   playSfx('milestone', 0.6, 0.8);
 }
@@ -1880,7 +2057,7 @@ function quitRun(): void {
  * special. Weighted so roses stay the headline and the rare ones feel rare.
  */
 function pickTreatKind(): PickupKind {
-  const r = Math.random();
+  const r = world.rng();
   // The stone age has its own vices: joints headline, timelock crystals and
   // the odd fly agaric / shield fill out the lottery. No cake in 600 billion BC.
   if (getActiveTour() === 'stone') {
@@ -1948,6 +2125,11 @@ function finishStage(stageIndex: number, rivalGap: number | null): StageResult {
     peakFlow: Math.max(state.stageFlowPeak, state.flow.value),
     rivalGapM: rivalGap,
   });
+  if (regionalGoal() && goalMet(stageIndex, legStart, score, result.peakFlow, result.elapsedS)) {
+    medals.push(stageIndex);
+    if (!garage.medals.has(stageIndex)) playSfx('combo', .8, 1.45);
+  }
+  legStart = { ...score };
   state.stageResults[stageIndex] = result;
   state.stageStartedAt = state.runTime;
   state.stageStartCrashes = score.crashes;
@@ -1955,22 +2137,18 @@ function finishStage(stageIndex: number, rivalGap: number | null): StageResult {
   return result;
 }
 
-function resolveOpeningRivalTour(): void {
-  const rival = getRival(world);
-  if (!rival?.rival || state.rivalResult) return;
-  const result = resolveRivalResult(rival.rival, state.runTime);
+function settleDuel(): DuelResult | null {
+  const result = finishDuel(world, player, track, state.runTime, score.distance);
+  if (!result) return null;
   state.rivalResult = result;
-  state.rivalResultTime = 4.6;
   if (result.won) {
+    cupWins++;
     rewardFlow(25, 2.4);
-    addStuntBonus(score, RIVAL_WIN_BONUS, flowMultiplier(state.flow));
-    playSfx('milestone', 1);
+    if (result.duel.startM === 0) addStuntBonus(score, RIVAL_WIN_BONUS, flowMultiplier(state.flow));
     playSfx('overtake', 1, 1.3);
     vibrate([30, 35, 70]);
-  } else {
-    playSfx('nearMiss', 0.8, 0.75);
-  }
-  retireRival(world);
+  } else playSfx('nearMiss', 0.8, 0.75);
+  return result;
 }
 
 /** How long the whole simulation holds still at the moment of a wipeout. The
@@ -2055,9 +2233,10 @@ let btcFetch: Promise<BtcSnapshot> | null = null;
 
 function snapshotBitcoin(): void {
   state.btc = {};
+  const id = state.runId;
   btcFetch = fetchBtcSnapshot()
     .then(snap => {
-      state.btc = snap;
+      if (state.runId === id) state.btc = snap;
       return snap;
     })
     .catch(() => ({}));
@@ -2072,13 +2251,12 @@ function endRun(endedBy: 'time' | 'crashes'): void {
   startMusic(MUSIC_URL); // back to the main theme for the card + title
   state.runFinishedAt = Date.now();
   snapshotBitcoin();
-  state.summary = summarise(score, state.runTime, endedBy);
-  state.qualifies = qualifies(board, state.summary.score);
+  settleRace(summarise(score, state.runTime, endedBy));
   state.nameValue = ''; // blank — the rider types their own name
   state.phase = 'gameover';
   // A board run submits on name confirm (so the callsign rides along);
   // anything else publishes straight away under the stored identity.
-  if (!state.qualifies) submitRunScore();
+  if (!state.qualifies && !state.submitted) submitRunScore();
   playSfx('milestone', 0.8);
 }
 
@@ -2091,29 +2269,25 @@ function winRun(): void {
   state.impactFlash = false;
   state.endedBy = 'time';
   state.outcome = 'finish';
-  // Exactly ONE trio of cavewomen on the GOAL screen. The road-side welcome
-  // party does its job on the run-in; left standing in the frozen victory
-  // frame behind the big tableau cast it doubled them up to six.
-  if (state.stoneAge) world.markers = world.markers.filter(m => m.sprite !== 'finish-line-cavewomen');
   // The stone tour's goal tableau gets its own "timeline restored!" sting; every
   // other tour's celebration rides the main theme.
   startMusic(state.stoneAge ? STONE_VICTORY_URL : MUSIC_URL);
-  finishStage(levelCount() - 1, null);
+  finishStage(race.day ? 0 : levelCount() - 1, getRivalGapM(world, score.distance));
+  settleDuel();
   snapshotBitcoin();
   state.finishTimeLeft = timer.timeLeft;
   const bonus = Math.ceil(Math.max(0, timer.timeLeft)) * TIME_BONUS_PER_SEC;
   state.finishBonus = bonus;
   score.score += bonus; // flat goal bonus (no streak multiplier)
   state.runFinishedAt = Date.now();
-  state.summary = summarise(score, state.runTime, 'finish');
-  state.qualifies = qualifies(board, state.summary.score);
+  settleRace(summarise(score, state.runTime, 'finish'));
   state.nameValue = '';
   state.phase = 'victory';
   state.victoryTime = 0;
   state.confettiAccum = 0;
   state.fireworkAccum = 0;
   state.fireworks = [];
-  if (!state.qualifies) submitRunScore();
+  if (!state.qualifies && !state.submitted) submitRunScore();
   playSfx('milestone', 1);
   playSfx('combo', 0.9);
   playSting(STING.checkpoint, 1);
@@ -2123,28 +2297,28 @@ function winRun(): void {
   spawnFireworkBurst(W * 0.78, H * 0.25);
 }
 
+function saveCallsign(name: string): void {
+  const summary = state.summary;
+  if (!summary || !state.qualifies) return;
+  runName = name;
+  board = insertScore(board, {
+    name, score: summary.score, distanceM: summary.distanceM, roses: summary.roses,
+    btcBlock: state.btc.block, btcUsdCents: state.btc.usdCents,
+  });
+  saveBoard(board, race.day ? 'daily' : state.tour, race.day);
+  state.qualifies = false;
+  submitRunScore(name);
+  if (state.runIdentity) callsign = { ...state.runIdentity, name };
+}
+
 function confirmGameOver(): void {
-  if (state.phase !== 'gameover' || !state.summary) return;
-  if (state.qualifies) {
-    const name = cleanName(state.nameValue);
-    board = insertScore(board, {
-      name,
-      score: state.summary.score,
-      distanceM: state.summary.distanceM,
-      roses: state.summary.roses,
-      btcBlock: state.btc.block,
-      btcUsdCents: state.btc.usdCents,
-    });
-    saveBoard(board);
-    state.qualifies = false;
-    submitRunScore(name);
-  }
-  state.phase = 'title';
+  if (state.phase === 'gameover') saveCallsign(cleanName(state.nameValue || state.runIdentity?.name || 'FREN'));
 }
 
 function handleGameOverKey(key: string): void {
   if (!state.qualifies) {
-    if (key === 'Enter' || key === ' ') confirmGameOver();
+    if (key === 'Enter' || key === ' ' || key.toLowerCase() === 'r') retryRun();
+    else if (key === 'Escape') returnToTitle();
     return;
   }
   if (key === 'Enter') confirmGameOver();
@@ -2156,6 +2330,72 @@ function handleGameOverKey(key: string): void {
 
 let devPaused = false;
 
+function updatePickups(dt: number): void {
+  // Clock-scheduled pickups: a can every 21s, a rose every 42s, a beer every
+  // 34s, a fly agaric every 63s, and — the safety net — a definitely-reachable
+  // rescue can dropped in your lane when only 2.1s remain, re-armed once you've
+  // topped back up. So there is ALWAYS a way out, but you have to grab it:
+  // miss the rescue can and you're done.
+  // In the stone age the clock economy runs on bitcoin timelock crystals, not
+  // petrol — same 21s cadence, different relic.
+  const stoneAge = getActiveTour() === 'stone';
+  state.canAccum += dt;
+  if (state.canAccum >= CAN_INTERVAL) {
+    state.canAccum -= CAN_INTERVAL;
+    addPickup(world, player, track, stoneAge ? 'crystal' : 'petrol');
+  }
+  // At the rose-rich Taj Mahal finale the treat clock runs twice as fast, so
+  // the promised wall of roses actually materialises on the road.
+  const roseEvery = roseRichAt(score.distance) ? ROSE_INTERVAL / 2 : ROSE_INTERVAL;
+  state.roseAccum += dt;
+  if (state.roseAccum >= roseEvery) {
+    state.roseAccum -= roseEvery;
+    addPickup(world, player, track, pickTreatKind());
+  }
+  // No beer in 600 billion BC — its clock slot rolls JOINTS instead (and rolls
+  // them faster: every 21s, not 34), so the cavemen are never left waiting on
+  // the 42s treat lottery for a smoke.
+  const viceEvery = stoneAge ? JOINT_INTERVAL : BEER_INTERVAL;
+  state.beerAccum += dt;
+  if (state.beerAccum >= viceEvery) {
+    state.beerAccum -= viceEvery;
+    addPickup(world, player, track, stoneAge ? 'joint' : 'beer');
+  }
+  state.shroomAccum += dt;
+  if (state.shroomAccum >= SHROOM_INTERVAL) {
+    state.shroomAccum -= SHROOM_INTERVAL;
+    addPickup(world, player, track, 'shroom');
+  }
+  // The prehistoric tour's own clocks: trails of 600B orange pills to hoover up,
+  // and fresh potholes cracking open in the gravel.
+  if (stoneAge) {
+    state.pillAccum += dt;
+    if (state.pillAccum >= PILL_INTERVAL) {
+      state.pillAccum -= PILL_INTERVAL;
+      addPickupTrail(world, player, track, 'pill', PILL_TRAIL);
+    }
+    state.holeAccum += dt;
+    if (state.holeAccum >= HOLE_INTERVAL) {
+      state.holeAccum -= HOLE_INTERVAL;
+      addHazard(world, player, track);
+    }
+    // …and the relic itself, every 42s: grab it for STONE GRIP.
+    state.sacredAccum += dt;
+    if (state.sacredAccum >= SACRED_INTERVAL) {
+      state.sacredAccum -= SACRED_INTERVAL;
+      addPickup(world, player, track, 'sacredstone');
+    }
+  }
+  if (timer.timeLeft <= EMERGENCY_AT && state.emergencyArmed) {
+    state.emergencyArmed = false;
+    // near + in-lane so it's definitely grabbable
+    addPickup(world, player, track, stoneAge ? 'crystal' : 'petrol', true);
+    addPopup(state.popups, stoneAge ? 'GRAB THE CRYSTAL!' : 'GRAB THE CAN!', W / 2, H * 0.52, '#ffd76b', 1.2);
+  } else if (timer.timeLeft > EMERGENCY_AT * 3) {
+    state.emergencyArmed = true; // re-arm once comfortably topped up
+  }
+}
+
 function update(dt: number): void {
   state.time += dt;
   updatePopups(state.popups, dt);
@@ -2164,7 +2404,6 @@ function update(dt: number): void {
   updateFireworks(dt);
   if (devPaused) return; // dev-only: freeze physics so art can be inspected
   if (state.phase !== 'playing') {
-    pollPadMenu();
     keyboard.clear();
     clearTouchInput();
     updateEngine({ playing: false, speed: 0, throttle: 0 });
@@ -2216,7 +2455,6 @@ function update(dt: number): void {
 
   state.runTime += dt;
   state.rivalIntro = Math.max(0, state.rivalIntro - dt);
-  state.rivalResultTime = Math.max(0, state.rivalResultTime - dt);
   readInput();
 
   // Rose nitro and slipstream slingshot both raise top speed (they stack for a
@@ -2235,7 +2473,7 @@ function update(dt: number): void {
   // Watch the steer direction for a flick (hold one way, stab the other, pin it
   // back) and arm the drift entry for this step. Read BEFORE the wipeout override
   // zeroes the input, and suppressed during a spin so a tumble can't trip it.
-  const steerDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const steerDir = driftIntent((input.magnitude ?? 1) * (Number(input.right) - Number(input.left)));
   input.flick = state.wipeout > 0 ? 0 : updateFlick(flick, steerDir, dt);
 
   if (state.wipeout > 0) {
@@ -2271,6 +2509,7 @@ function update(dt: number): void {
   const seg = updatePlayer(player, track, input, dt, state.stoneGrip > 0 ? STONE_GRIP_TUNING : DEFAULT_TUNING);
   const moved = ((player.z - prevZ + track.length) % track.length);
   addDistance(score, moved / 100, speedKph(player));
+  if (!challenge && !state.cheated) recorder.sample(state.runTime, score.distance, player.x, player.lean);
 
   // Wound the slide past full lock: the bike is gone. Same consequence as any
   // other wipeout — and the shield will still save you from your own greed.
@@ -2308,7 +2547,6 @@ function update(dt: number): void {
     shownThisRun: state.driftHintShown,
     runTime: state.runTime,
     rivalIntro: state.rivalIntro,
-    rivalResultTime: state.rivalResultTime,
     busy: state.popups.length > 0 || !!state.banner || state.wipeout > 0,
     drifting: player.drifting,
     bend: state.bend,
@@ -2556,8 +2794,12 @@ function update(dt: number): void {
       playSfx('nearMiss', 0.7);
       // Show what the graze PAID — and the closer it was, the longer it hangs.
       addPopup(state.popups, `NEAR MISS  +${pts.toLocaleString('en-GB')}`, W * 0.5, H * 0.62, ev.closeness > 0.66 ? '#ff9d4d' : '#ffd76b', 0.9 + ev.closeness * 0.5);
-    } else if (ev.type === 'rivalPass') {
-      addPopup(state.popups, 'YOU PASSED THE FREN!', W / 2, H * 0.48, '#8fe6c4', 1.35);
+    } else if (ev.type === 'rivalPass' || ev.type === 'rivalCounter') {
+      const opponent = getRival(world)?.rival?.duel.name.toUpperCase() ?? 'FREN';
+      const leading = ev.type === 'rivalPass';
+      playSfx(leading ? 'overtake' : 'nearMiss', 0.8);
+      addPopup(state.popups, leading ? `YOU PASSED ${opponent}!` : `${opponent} TAKES THE LEAD!`,
+        W / 2, H * 0.38, leading ? '#8fe6c4' : '#ffb35a', 1.25);
     }
   }
   if (state.voiceCooldown > 0) state.voiceCooldown -= dt;
@@ -2570,8 +2812,13 @@ function update(dt: number): void {
   const draftNow = state.wipeout === 0 && player.speed > player.maxSpeed * 0.6
     ? draftAt(world, player, track)
     : 0;
-  if (draftNow > 0) {
+  if (draftNow > 0 && state.slingCooldown <= 0) {
+    const charging = state.draftCharge < SLING_MIN_CHARGE;
     state.draftCharge = clamp(state.draftCharge + dt / DRAFT_CHARGE_TIME, 0, 1);
+    if (charging && state.draftCharge >= SLING_MIN_CHARGE) {
+      playSfx('combo', .75, 1.45);
+      vibrate(14);
+    }
   } else {
     if (state.drafting > 0 && state.draftCharge >= SLING_MIN_CHARGE && state.slingCooldown <= 0 && state.wipeout === 0) {
       state.slingshot = SLING_TIME_MAX * state.draftCharge;
@@ -2590,69 +2837,7 @@ function update(dt: number): void {
   tickFlow(state.flow, dt, draftNow);
   state.stageFlowPeak = Math.max(state.stageFlowPeak, state.flow.value);
 
-  // Clock-scheduled pickups: a can every 21s, a rose every 42s, a beer every
-  // 34s, a fly agaric every 63s, and — the safety net — a definitely-reachable
-  // rescue can dropped in your lane when only 2.1s remain, re-armed once you've
-  // topped back up. So there is ALWAYS a way out, but you have to grab it:
-  // miss the rescue can and you're done.
-  // In the stone age the clock economy runs on bitcoin timelock crystals, not
-  // petrol — same 21s cadence, different relic.
-  const stoneAge = getActiveTour() === 'stone';
-  state.canAccum += dt;
-  if (state.canAccum >= CAN_INTERVAL) {
-    state.canAccum -= CAN_INTERVAL;
-    addPickup(world, player, track, stoneAge ? 'crystal' : 'petrol');
-  }
-  // At the rose-rich Taj Mahal finale the treat clock runs twice as fast, so
-  // the promised wall of roses actually materialises on the road.
-  const roseEvery = roseRichAt(score.distance) ? ROSE_INTERVAL / 2 : ROSE_INTERVAL;
-  state.roseAccum += dt;
-  if (state.roseAccum >= roseEvery) {
-    state.roseAccum -= roseEvery;
-    addPickup(world, player, track, pickTreatKind());
-  }
-  // No beer in 600 billion BC — its clock slot rolls JOINTS instead (and rolls
-  // them faster: every 21s, not 34), so the cavemen are never left waiting on
-  // the 42s treat lottery for a smoke.
-  const viceEvery = stoneAge ? JOINT_INTERVAL : BEER_INTERVAL;
-  state.beerAccum += dt;
-  if (state.beerAccum >= viceEvery) {
-    state.beerAccum -= viceEvery;
-    addPickup(world, player, track, stoneAge ? 'joint' : 'beer');
-  }
-  state.shroomAccum += dt;
-  if (state.shroomAccum >= SHROOM_INTERVAL) {
-    state.shroomAccum -= SHROOM_INTERVAL;
-    addPickup(world, player, track, 'shroom');
-  }
-  // The prehistoric tour's own clocks: trails of 600B orange pills to hoover up,
-  // and fresh potholes cracking open in the gravel.
-  if (stoneAge) {
-    state.pillAccum += dt;
-    if (state.pillAccum >= PILL_INTERVAL) {
-      state.pillAccum -= PILL_INTERVAL;
-      addPickupTrail(world, player, track, 'pill', PILL_TRAIL);
-    }
-    state.holeAccum += dt;
-    if (state.holeAccum >= HOLE_INTERVAL) {
-      state.holeAccum -= HOLE_INTERVAL;
-      addHazard(world, player, track);
-    }
-    // …and the relic itself, every 42s: grab it for STONE GRIP.
-    state.sacredAccum += dt;
-    if (state.sacredAccum >= SACRED_INTERVAL) {
-      state.sacredAccum -= SACRED_INTERVAL;
-      addPickup(world, player, track, 'sacredstone');
-    }
-  }
-  if (timer.timeLeft <= EMERGENCY_AT && state.emergencyArmed) {
-    state.emergencyArmed = false;
-    // near + in-lane so it's definitely grabbable
-    addPickup(world, player, track, stoneAge ? 'crystal' : 'petrol', true);
-    addPopup(state.popups, stoneAge ? 'GRAB THE CRYSTAL!' : 'GRAB THE CAN!', W / 2, H * 0.52, '#ffd76b', 1.2);
-  } else if (timer.timeLeft > EMERGENCY_AT * 3) {
-    state.emergencyArmed = true; // re-arm once comfortably topped up
-  }
+  if (!race.day) updatePickups(dt);
 
   // Clock. Running out ends the run (but the rescue can above makes that a
   // miss-your-chance death, not an unavoidable one). A timelock / 4:20 pickup
@@ -2661,6 +2846,7 @@ function update(dt: number): void {
     state.timeFrozen = Math.max(0, state.timeFrozen - dt);
   } else if (tickTimer(timer, dt)) {
     endRun('time');
+    return;
   }
   // low-time tick — a nudge to grab the rescue can
   const urg = timerUrgency(timer);
@@ -2672,15 +2858,17 @@ function update(dt: number): void {
     }
   }
 
-  // OutRun checkpoints: crossing into a new stage tops up the clock and swaps
-  // the region (biome) + car class. Pure reward + flavour (time isn't fatal).
+  // Crossing into a new stage tops up the clock and swaps the region and traffic.
   const stageIdx = stageIndexAt(score.distance);
-  if (stageIdx > state.lastStageIndex) {
+  if (!race.day && stageIdx > state.lastStageIndex) {
     const completedStageIndex = stageIdx - 1;
-    const rivalGap = completedStageIndex < 3 ? getRivalGapM(world, score.distance) : null;
+    const rivalGap = getRivalGapM(world, score.distance);
     const stageResult = finishStage(completedStageIndex, rivalGap);
     state.lastStageIndex = stageIdx;
-    timer.timeLeft = clamp(timer.timeLeft + CHECKPOINT_BONUS, 0, DEFAULT_TIMER.maxTime);
+    const before = timer.timeLeft;
+    timer.timeLeft = clamp(before + CHECKPOINT_BONUS, 0, DEFAULT_TIMER.maxTime);
+    const gained = Math.round(timer.timeLeft - before);
+    const clock = gained ? '  ·  +' + gained + 's' : '  ·  FULL CLOCK';
     const stage = stageAt(score.distance);
     // Regions can carry their own music bed (Old Prague does) — swap on the
     // checkpoint so the tune turns over with the scenery.
@@ -2692,31 +2880,23 @@ function update(dt: number): void {
     playSfx('combo', 0.7);
     playSting(STING.checkpoint, 1);
     vibrate([20, 40, 20]);
-    addPopup(state.popups, 'CHECKPOINT', W / 2, H * 0.24, '#8fe6c4', 1.3);
-    addPopup(state.popups, `LEVEL ${stage.index + 1} / ${levelCount()}`, W / 2, H * 0.3, '#ffffff', 1.7);
-    addPopup(state.popups, stage.name, W / 2, H * 0.37, '#ffd76b', 1.9);
-    addPopup(state.popups, marketPhaseAt(score.distance), W / 2, H * 0.43, '#9fd0ff', 1.7);
-    addPopup(
-      state.popups,
-      `STAGE ${completedStageIndex + 1} — ${stageResult.grade} RANK  ·  ${stageResult.rating}`,
-      W / 2,
-      H * 0.5,
-      stageResult.grade === 'S' ? '#ffd76b' : '#ffffff',
-      2.2,
-    );
-    if (rivalGap !== null && completedStageIndex < 2) {
-      const split = rivalGap >= 0
-        ? `FREN AHEAD  ${Math.round(rivalGap)}m`
-        : `YOU AHEAD  ${Math.round(-rivalGap)}m`;
-      addPopup(state.popups, split, W / 2, H * 0.56, rivalGap >= 0 ? '#ff9b9b' : '#8fe6c4', 2.2);
-    }
-    if (completedStageIndex === 2) resolveOpeningRivalTour();
+    const result = settleDuel();
+    const next = getRival(world)?.rival?.duel;
+    const table = world.rivalResults.length ? `  ·  CUP ${cupWins}–${world.rivalResults.length - cupWins}` : '';
+    state.checkpoint = result
+      ? `${result.won ? 'BEAT' : 'LOST TO'} ${result.duel.name.toUpperCase()}  ·  ${result.deltaS.toFixed(1)}s${table}`
+      : `${stage.index + 1}  /  ${stage.name}`;
+    state.checkpointDetail = result && next
+      ? `${stage.name}  ·  ${next.name.toUpperCase()}  /  ${next.style.toUpperCase()}${clock}`
+      : `RANK ${stageResult.grade}  ·  ${stageResult.elapsedS.toFixed(1)}s${table}${clock}`;
+    if (medals.includes(completedStageIndex)) state.checkpoint = '★  ' + state.checkpoint;
+    state.rivalIntro = result ? 3.4 : 2.1;
   }
 
   // Drop the checkpoint gate / finish arch onto the road as each boundary nears,
   // so the rider physically drives through it as the region turns over.
   const nextGate = state.lastGateSpawned + 1;
-  if (nextGate <= levelCount() - 1) {
+  if (!race.day && nextGate <= levelCount() - 1) {
     const ahead = nextGate * STAGE_M - score.distance;
     if (ahead > 0 && ahead <= MARKER_LOOKAHEAD_M) {
       addMarker(world, player, track, 'prop-gate', ahead, 'gate');
@@ -2730,10 +2910,7 @@ function update(dt: number): void {
     // the way down the run-in instead of having it appear at the last second.
     if (ahead > 0 && ahead <= FINISH_LOOKAHEAD_M) {
       addMarker(world, player, track, 'prop-finish', ahead, 'finish');
-      // The finish cast stands BEYOND the tape, waving the rider home — the
-      // sim freezes the instant the line is crossed, so they are greeted, not
-      // run over (standing in front of the tape, the bike drove through them).
-      // The stone age gets its own welcome party.
+      // The crew cheers from the shoulder just beyond the arch.
       addMarker(world, player, track, finishCastSprite(), ahead + 14, 'finish');
       state.finishSpawned = true;
     }
@@ -2744,7 +2921,9 @@ function update(dt: number): void {
   if (km > state.lastMilestoneKm) {
     state.lastMilestoneKm = km;
     playSfx('milestone', 0.7);
-    addPopup(state.popups, `${km} KM!`, W / 2, H * 0.4, '#ffd76b', 1.2);
+    // Leave the arch unobstructed on the run-in. The odometer keeps counting.
+    const gateDistance = Math.min(state.finishDistance, (stageIdx + 1) * STAGE_M) - score.distance;
+    if (gateDistance > MARKER_LOOKAHEAD_M) addPopup(state.popups, `${km} KM!`, W / 2, H * 0.4, '#ffd76b', 1.2);
   }
 
   // Revs are measured against the BASE top speed, never the current one: a turbo
@@ -2867,7 +3046,7 @@ window.addEventListener('pageshow', invalidateFrozen);
 window.addEventListener('focus', invalidateFrozen);
 window.visualViewport?.addEventListener('resize', invalidateFrozen);
 document.addEventListener('visibilitychange', invalidateFrozen);
-canvas.addEventListener('contextrestored', invalidateFrozen);
+canvas.addEventListener('contextrestored', () => { paintedTitle = ''; invalidateFrozen(); });
 
 /** True when a paused frame would paint exactly the same pixels as the last. */
 function pausedFrameSettled(): boolean {
@@ -2884,6 +3063,7 @@ function render(): void {
   const store = state.store;
   if (!store) return;
   sceneSampled = false;
+  if (state.phase !== 'title') paintedTitle = '';
 
   if (state.phase === 'loading') {
     invalidateFrozen();
@@ -2893,15 +3073,29 @@ function render(): void {
   }
   if (state.phase === 'title') {
     invalidateFrozen();
-    ctx.clearRect(0, 0, W, H);
-    renderTitle(store);
+    if (showcase) {
+      const { track, player, world, time, region, camYaw, camLag, enclosure, tour } = showcase;
+      const cave = tour === 'stone';
+      renderScene({ ctx, width:W, height:H, track, player, world, store, time, livery:showcase.livery,
+        wipeout:0, boost:0, camYaw, camLag, enclosure, cave, heroSet:cave ? 'caveman' : 'hero',
+        palette:region.palette, scenery:region.scenery, terrain:region.terrain, timeOfDay:region.timeOfDay });
+      drawAttractCaption(ctx, W, H, showcase, padActive ? 'Press a button for menu' :
+        isTouch ? 'Tap for menu' : 'Press any key for menu');
+    } else renderTitle(store);
     return;
   }
 
   // Beer wobble / shroom trip ramp in fast and ease out at the tail, so neither
   // effect ever snaps on or off mid-frame.
-  const wobble = clamp(Math.min(state.beerWobble / 1.5, (BEER_WOBBLE_TIME - state.beerWobble) / 0.6), 0, 1);
-  const trip = clamp(Math.min(state.shroom / 1.2, (SHROOM_TIME - state.shroom) / 0.4), 0, 1);
+  // Keep both posts and the finish party in focus. Only ease the camera
+  // effects here, leaving the handling, speed bonus and timers unchanged.
+  const leg = score.distance % STAGE_M;
+  const toGate = Math.min(STAGE_M - leg, state.finishDistance - score.distance);
+  const afterGate = score.distance < STAGE_M ? 1 : (leg - 80) / 125;
+  const fade = clamp(Math.min(afterGate, (toGate - 112) / 156), 0, 1);
+  const effect = fade * fade * (3 - 2 * fade);
+  const wobble = effect * clamp(Math.min(state.beerWobble / 1.5, (BEER_WOBBLE_TIME - state.beerWobble) / 0.6), 0, 1);
+  const trip = effect * clamp(Math.min(state.shroom / 1.2, (SHROOM_TIME - state.shroom) / 0.4), 0, 1);
   const sceneStill = staticScreens && wobble <= 0 && trip <= 0;
   const celebrating = (state.phase === 'victory' || state.phase === 'gameover') && sceneStill;
   const pausedStill = state.phase === 'playing' && state.paused && sceneStill && pausedFrameSettled();
@@ -2945,17 +3139,24 @@ function render(): void {
       speedKph: speedKph(player),
       distanceM: score.distance,
       roseStreak: score.roseStreak,
+      rose: store.get('rose'),
+      turbo: state.boost / ROSE_BOOST_TIME,
+      gate: state.lastStageIndex > 0 && state.rivalIntro > 0 ? store.get('prop-gate') : null,
       level: stageIndexAt(score.distance) + 1,
-      levels: levelCount(),
-      region: stageAt(score.distance).name,
+      levels: race.day ? 1 : levelCount(),
+      goal: regionalGoal(),
+      region: race.day ? 'DAILY FREN' : stageAt(score.distance).name,
       shield: state.shield,
       flowValue: state.flow.value,
       flowLabel: flowLabel(state.flow),
       flowMultiplier: flowMultiplier(state.flow),
       rivalGapM: getRivalGapM(world, score.distance),
+      rivalName: getRival(world)?.rival?.duel.name,
+      rivalFinish: getRival(world)?.rival?.duel.finishM,
+      checkpoint: state.checkpoint,
+      checkpointDetail: state.checkpointDetail,
+      ghostGap: ghostAt(rivalGhost,state.runTime,score.distance)?.distanceM,
       rivalIntro: state.rivalIntro,
-      rivalResult: state.rivalResult,
-      rivalResultTime: state.rivalResultTime,
       popups: state.popups,
       banner: state.banner,
     };
@@ -2964,7 +3165,7 @@ function render(): void {
 
   if (state.phase === 'playing' && state.paused) renderPaused();
   if (state.phase === 'victory') renderVictory(store);
-  if (state.phase === 'gameover') renderGameOver(store);
+  if (state.phase === 'gameover' && state.qualifies) renderGameOver(store);
   // Confetti pops over both celebration layers, never behind their scrims.
   if ((state.phase === 'victory' || state.phase === 'gameover') && state.outcome === 'finish') drawSparks(ctx);
   if (isMuted()) renderMuteBadge();
@@ -2981,7 +3182,7 @@ function render(): void {
 
 /** The 3D scene exactly as every phase paints it, into whatever `ctx` is. */
 function paintScene(store: SpriteStore, wobble: number, trip: number): void {
-  renderScene({ ctx, width: W, height: H, track, player, world, store, time: state.time, wipeout: state.wipeout, boost: state.boost > 0 ? state.boost / ROSE_BOOST_TIME : 0, sling: state.slingshot > 0 ? state.slingshot / SLING_TIME_MAX : 0, draft: state.draftCharge, wobble, trip, palette: paletteAt(score.distance), scenery: sceneryKitAt(score.distance), terrain: terrainAt(score.distance), timeOfDay: timeOfDayAt(score.distance), camYaw: state.camYaw, camRoll: state.camRoll, camLag: camLag(), smoke: state.smoke, enclosure: state.enclosure, hideRider: state.outcome === 'finish' && (state.phase === 'victory' || state.phase === 'gameover'), heroSet: getActiveTour() === 'stone' ? 'caveman' : 'hero', cave: getActiveTour() === 'stone', detail: lowDetail ? 'low' : 'full' });
+  renderScene({ ctx, ghost: ghostAt(rivalGhost,state.runTime,score.distance), livery, width: W, height: H, track, player, world, store, time: state.time, wipeout: state.wipeout, boost: state.boost > 0 ? state.boost / ROSE_BOOST_TIME : 0, sling: state.slingshot > 0 ? state.slingshot / SLING_TIME_MAX : 0, draft: state.draftCharge, wobble, trip, palette: paletteAt(score.distance), scenery: sceneryKitAt(score.distance), terrain: terrainAt(score.distance), timeOfDay: timeOfDayAt(score.distance), camYaw: state.camYaw, camRoll: bankCamera ? state.camRoll : 0, camLag: camLag(), smoke: state.smoke, enclosure: state.enclosure, hideRider: state.outcome === 'finish' && (state.phase === 'victory' || state.phase === 'gameover'), heroSet: getActiveTour() === 'stone' ? 'caveman' : 'hero', cave: getActiveTour() === 'stone', detail: lowDetail ? 'low' : 'full' });
 }
 
 /**
@@ -3033,254 +3234,27 @@ function outlinedText(text: string, x: number, y: number, fill: string, u: numbe
   ctx.fillText(text, x, y);
 }
 
-// A soft rounded panel — groups the title menus and leaderboard so text reads
-// cleanly over the busy key art. Optional stroke for an arcade-cabinet edge.
-function panel(x: number, y: number, w: number, h: number, r: number, fill: string, stroke?: string, lw = 2): void {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = lw;
-    ctx.stroke();
-  }
-}
-
-// Arcade leaderboard rows inside a framed panel: gold/silver/bronze badges for
-// the podium, callsign left, score right. Shared by the local + gamestr boards.
-function drawLeaderboard(
-  title: string,
-  rows: readonly { name: string; score: number }[],
-  x: number, y: number, w: number, u: number,
-): void {
-  const rowH = 26 * u;
-  const headH = 30 * u;
-  const h = headH + rows.length * rowH + 12 * u;
-  panel(x, y, w, h, 14 * u, 'rgba(6,16,26,0.74)', 'rgba(255,215,110,0.5)', 1.5 * u);
-  ctx.textAlign = 'center';
-  ctx.font = `800 ${15 * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(title, x + w / 2, y + 21 * u, '#ffd76b', u, 4);
-  const medal = ['#ffd23f', '#cfd8e0', '#d99154'];
-  const padL = 20 * u;
-  const padR = w - 20 * u;
-  rows.forEach((e, i) => {
-    const ry = y + headH + i * rowH + 18 * u;
-    // rank badge
-    const bx = x + padL + 6 * u;
-    if (i < 3) {
-      ctx.beginPath();
-      ctx.arc(bx, ry - 5 * u, 9 * u, 0, Math.PI * 2);
-      ctx.fillStyle = medal[i];
-      ctx.fill();
-      ctx.fillStyle = '#0a1a12';
-      ctx.font = `900 ${12 * u}px 'Trebuchet MS', sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText(String(i + 1), bx, ry - 0.5 * u);
-    } else {
-      ctx.textAlign = 'center';
-      ctx.font = `800 ${13 * u}px 'Trebuchet MS', sans-serif`;
-      outlinedText(String(i + 1), bx, ry, 'rgba(255,255,255,0.6)', u, 3);
-    }
-    ctx.textAlign = 'left';
-    ctx.font = `800 ${16 * u}px 'Trebuchet MS', sans-serif`;
-    outlinedText(e.name, x + padL + 24 * u, ry, '#ffffff', u, 4);
-    ctx.textAlign = 'right';
-    outlinedText(e.score.toLocaleString('en-GB'), x + padR, ry, '#8fe6c4', u, 4);
-  });
-  ctx.textAlign = 'center';
-}
-
-// The title screen is ~30 stroked-and-filled texts, panels and a full-screen
-// art blit — and between blinks NOTHING changes frame to frame. Rendering it
-// once into a layer and blitting until its state signature moves takes the
-// title from the heaviest screen to a single drawImage; on phones this is most
-// of "it's slow before you even start".
-let titleLayer: HTMLCanvasElement | null = null;
-let titleLayerKey = '';
+// The title art is static. Repaint only when the canvas or its asset changes.
+let paintedTitle = '';
 function renderTitle(store: SpriteStore): void {
-  const hasArt = !!store.get('title-art');
-  const blink = Math.floor(state.time * 2) % 2 === 0;
-  const showGlobal = state.globalBoard.length > 0 && Math.floor(state.time / 6) % 2 === 1;
-  const rowsSig = (showGlobal ? state.globalBoard : board).slice(0, 5).map(r => `${r.name}:${r.score}`).join(',');
-  const notice = state.titleNotice.text && state.time < state.titleNotice.until ? state.titleNotice.text : '';
-  const id = getIdentity();
-  const key = `${W}x${H}|${hasArt}|${selectedTour}|${modeIndex}|${blink ? 1 : 0}|${showGlobal ? 1 : 0}|${rowsSig}|${notice}|${id.mode}:${id.name}`;
-  if (!titleLayer || titleLayerKey !== key) {
-    if (!titleLayer) titleLayer = document.createElement('canvas');
-    if (titleLayer.width !== W || titleLayer.height !== H) {
-      titleLayer.width = W;
-      titleLayer.height = H;
-    }
-    const real = ctx;
-    ctx = titleLayer.getContext('2d')!;
-    try {
-      ctx.clearRect(0, 0, W, H);
-      renderTitleContents(store);
-    } finally {
-      ctx = real;
-    }
-    titleLayerKey = key;
-  }
-  ctx.drawImage(titleLayer, 0, 0);
-}
-
-function renderTitleContents(store: SpriteStore): void {
+  const key = W + 'x' + H + '/' + store.revision;
+  if (paintedTitle === key) return;
+  paintedTitle = key;
   const art = store.get('title-art');
-  if (art) drawTitleArt(ctx, W, H, art);
-  else {
-    ctx.fillStyle = '#0a2a3a';
+  if (art && W < H * 1.1) {
+    // The rider sits a third of the way across the landscape painting.
+    const dh = Math.max(W * art.h / art.w, H * (H / renderScale < 650 ? .62 : .77));
+    const dw = dh * art.w / art.h;
+    ctx.fillStyle = '#052138';
     ctx.fillRect(0, 0, W, H);
-  }
-  const u = uiScale();
-  const portrait = H > W;
-
-  // A single full-frame wash so the panels + logo pop off the busy key art —
-  // brighter behind the logo, deeper behind the leaderboard.
-  const wash = ctx.createLinearGradient(0, 0, 0, H);
-  wash.addColorStop(0, 'rgba(5,14,24,0.74)');
-  wash.addColorStop(0.30, 'rgba(5,14,24,0.28)');
-  wash.addColorStop(0.58, 'rgba(5,14,24,0.5)');
-  wash.addColorStop(1, 'rgba(5,14,24,0.93)');
-  ctx.fillStyle = wash;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.textAlign = 'center';
-
-  // --- logo -----------------------------------------------------------------
-  // Portrait drops the logo a touch to clear the top-right SUPPORT button.
-  const logoY = H * (portrait ? 0.135 : 0.145);
-  // Also capped by height: on a landscape PHONE the touch-floored u would
-  // otherwise push the logo's cap line above the top of the frame.
-  const titleSize = Math.min((portrait ? 58 : 104) * u, W * (portrait ? 0.125 : 0.11), H * 0.16);
-  // Publish the logo's tap zone — tapping the logo quick-starts the prehistoric tour (the old secret handshake).
-  titleLogoY = logoY;
-  titleLogoSize = titleSize;
-  ctx.font = `900 ${titleSize}px 'Trebuchet MS', sans-serif`;
-  outlinedText('HANG ON, FREN', W / 2, logoY, '#ffd23f', u, 9);
-  ctx.font = `700 ${(portrait ? 13 : 18) * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(
-    selectedTour === 'world'
-      ? 'THE 600B VICTORY LAP'
-      : selectedTour === 'stone'
-        ? 'TWO CAVEMEN · ONE BROKEN TIMELINE'
-        : 'AN ENDLESS RIVIERA VESPA ROAD-TRIBUTE',
-    W / 2, logoY + (portrait ? 24 : 34) * u, '#bfe9ff', u, 4,
-  );
-
-  // --- menu cabinet: tour + difficulty selectors ---------------------------
-  // Laid out in u-space from the cabinet top, so it stays tight whether the
-  // screen is wide or tall; tap anchors are published in pixels below.
-  const cabW = portrait ? W * 0.9 : W * 0.6;
-  const cabX = (W - cabW) / 2;
-  const cabY = H * (portrait ? 0.29 : 0.235);
-  const cabH = 244 * u;
-  const tourLabelY = cabY + 30 * u;
-  const tourY = cabY + 66 * u;
-  const tourDetailY = cabY + 92 * u;
-  const dividerY = cabY + 118 * u;
-  const diffLabelY = cabY + 136 * u;
-  const modeY = cabY + 172 * u;
-  const modeTagY = cabY + 197 * u;
-  const hintY = cabY + 226 * u;
-  titleMenuX = cabX;
-  titleMenuW = cabW;
-  titleTourY = tourY;
-  titleModeY = modeY;
-  panel(cabX, cabY, cabW, cabH, 20 * u, 'rgba(7,17,28,0.78)', 'rgba(255,215,110,0.4)', 1.5 * u);
-
-  // tour selector — three tours across the cabinet, tap by thirds
-  ctx.font = `800 ${12 * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(isTouch ? 'TOUR   ·   TAP TO SWITCH' : 'TOUR   ·   ▲▼ / T · TAP', W / 2, tourLabelY, '#9fd0ff', u, 3);
-  TOUR_ORDER.forEach((tour, i) => {
-    const x = cabX + cabW * ((i * 2 + 1) / (TOUR_ORDER.length * 2));
-    const sel = tour === selectedTour;
-    // Three titles share the row where two used to — a notch smaller so the
-    // longest ('600B WORLD TOUR') still clears its neighbours in portrait.
-    ctx.font = `${sel ? 900 : 700} ${(sel ? 17 : 12) * u}px 'Trebuchet MS', sans-serif`;
-    outlinedText(TOUR_TITLES[tour], x, tourY, sel ? '#ffd23f' : 'rgba(255,255,255,0.5)', u, sel ? 5 : 4);
-  });
-  ctx.font = `700 ${13 * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(
-    selectedTour === 'world'
-      ? 'MANCHESTER · PRAGUE · MALLORCA · TAJ MAHAL'
-      : selectedTour === 'stone'
-        ? 'MAMMOTHS · RAPTORS · TREX · 21 KM OF DRIFT'
-        : `FREN RIVAL SHOWDOWN · ${(RIVAL_TOUR_FINISH_M / 1000).toFixed(1)} KM`,
-    W / 2, tourDetailY, '#8fe6c4', u, 3,
-  );
-
-  // difficulty selector — tap across the row (left→right = CRUISE→DEGEN)
-  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(cabX + 26 * u, dividerY);
-  ctx.lineTo(cabX + cabW - 26 * u, dividerY);
-  ctx.stroke();
-  ctx.font = `800 ${12 * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(isTouch ? 'DIFFICULTY   ·   TAP TO PICK' : 'DIFFICULTY   ·   ◄ ► · TAP', W / 2, diffLabelY, '#9fd0ff', u, 3);
-  MODES.forEach((m, i) => {
-    const x = cabX + cabW * ((i * 2 + 1) / (MODES.length * 2));
-    const sel = i === modeIndex;
-    ctx.font = `${sel ? 900 : 700} ${(sel ? 26 : 18) * u}px 'Trebuchet MS', sans-serif`;
-    outlinedText(m.label, x, modeY, sel ? '#ffd23f' : 'rgba(255,255,255,0.5)', u, sel ? 6 : 4);
-  });
-  ctx.font = `600 ${14 * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(MODES[modeIndex].tagline, W / 2, modeTagY, '#bdeddb', u, 4);
-  // one compact control cue, tucked into the cabinet footer
-  ctx.font = `700 ${11 * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(
-    isTouch
-      ? 'FUEL = TIME · ROSES = TURBO · FLICK TO DRIFT'
-      : '◄ ► STEER · GRAB FUEL FOR TIME · ROSES = TURBO · FLICK THE BARS TO DRIFT',
-    W / 2, hintY, 'rgba(159,208,255,0.85)', u, 3,
-  );
-
-  // --- primary call to action: a steady pill so it always reads on the art ---
-  const ctaY = cabY + cabH + 46 * u;
-  const cta = isTouch ? 'TAP TO RIDE' : 'PRESS ENTER / TAP TO RIDE';
-  const ctaSize = (portrait ? 24 : 30) * u;
-  ctx.font = `900 ${ctaSize}px 'Trebuchet MS', sans-serif`;
-  const ctaW = ctx.measureText(cta).width + 48 * u;
-  const ctaH = ctaSize + 22 * u;
-  panel(W / 2 - ctaW / 2, ctaY - ctaSize * 0.78 - 6 * u, ctaW, ctaH, ctaH / 2, 'rgba(7,17,28,0.82)', 'rgba(255,215,110,0.6)', 1.5 * u);
-  const blink = Math.floor(state.time * 2) % 2 === 0;
-  outlinedText(cta, W / 2, ctaY, blink ? '#ffd23f' : '#ffffff', u, 6);
-
-  // identity row: who signs your gamestr scores (tap / N to switch)
-  const identY = cabY + cabH + 84 * u;
-  titleIdentY = identY;
-  ctx.font = `700 ${13 * u}px 'Trebuchet MS', sans-serif`;
-  if (state.titleNotice.text && state.time < state.titleNotice.until) {
-    outlinedText(state.titleNotice.text, W / 2, identY, '#8fe6c4', u, 4);
-  } else {
-    const id = getIdentity();
-    const label = id.mode === 'nostr'
-      ? `RIDING AS  NOSTR · ${id.name}   —   N / TAP FOR GUEST`
-      : NAPPLET ? `RIDING AS  GUEST · ${id.name}`
-      : `RIDING AS  GUEST · ${id.name}   —   N / TAP FOR NOSTR`;
-    outlinedText(label, W / 2, identY, '#9fd0ff', u, 4);
-  }
-
-  // --- leaderboard: alternates local best riders / global gamestr board -----
-  // Show only as many rows as actually fit above the bottom edge (a landscape
-  // phone runs out of height), and drop the board entirely rather than draw a
-  // panel that runs off the frame.
-  const showGlobal = state.globalBoard.length > 0 && Math.floor(state.time / 6) % 2 === 1;
-  const lbY = cabY + cabH + 104 * u;
-  // (clamped at 0 — a negative fit would flow through slice() as "all but the
-  // last row" and draw the panel half off the frame anyway)
-  const lbRowsFit = Math.max(0, Math.floor((H - lbY - 16 * u - 42 * u) / (26 * u)));
-  const rows = (showGlobal ? state.globalBoard : board).slice(0, Math.min(5, lbRowsFit));
-  if (rows.length > 0) {
-    const lbW = portrait ? W * 0.9 : W * 0.44;
-    drawLeaderboard(showGlobal ? 'TOP FRENS · GAMESTR' : 'BEST RIDERS', rows, (W - lbW) / 2, lbY, lbW, u);
-  }
+    ctx.drawImage(art.canvas, clamp(W * .64 - dw * .36, W - dw, 0), 0, dw, dh);
+    const fade = ctx.createLinearGradient(0, dh * .65, 0, dh);
+    fade.addColorStop(0, '#05213800');
+    fade.addColorStop(1, '#052138');
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, W, dh);
+  } else if (art) drawTitleArt(ctx, W, H, art);
+  else { ctx.fillStyle = '#0a2a3a'; ctx.fillRect(0,0,W,H); }
 }
 
 /** Boot loading bar: everything the game will draw is fetched, decoded and
@@ -3317,11 +3291,11 @@ function renderPaused(): void {
   ctx.font = `900 ${64 * u}px 'Trebuchet MS', sans-serif`;
   outlinedText('PAUSED', W / 2, H * 0.42, '#ffd76b', u, 8);
   ctx.font = `700 ${22 * u}px 'Trebuchet MS', sans-serif`;
-  outlinedText(isTouch ? 'TAP TO RESUME' : 'ESC — RESUME', W / 2, H * 0.52, '#ffffff', u, 5);
+  outlinedText(padActive ? 'START — RESUME' : isTouch ? 'TAP TO RESUME' : 'ESC — RESUME', W / 2, H * 0.52, '#ffffff', u, 5);
   // Q is a keyboard shortcut: a phone has no such key, so don't offer it there.
   if (!isTouch) {
     ctx.font = `600 ${17 * u}px 'Trebuchet MS', sans-serif`;
-    outlinedText('Q — QUIT TO TITLE', W / 2, H * 0.58, '#bdeddb', u, 4);
+    outlinedText(padActive ? 'B — QUIT TO TITLE' : 'Q — QUIT TO TITLE', W / 2, H * 0.58, '#bdeddb', u, 4);
   }
 }
 
@@ -3372,7 +3346,8 @@ function bakedGlow(name: string, art: { canvas: HTMLCanvasElement; w: number; h:
     cv.width = Math.ceil(dw + pad * 2);
     cv.height = Math.ceil(dh + pad * 2);
     const c = cv.getContext('2d')!;
-    c.imageSmoothingEnabled = false;
+    c.imageSmoothingEnabled = true;
+    c.imageSmoothingQuality = 'high';
     c.shadowColor = 'rgba(255,210,63,0.48)';
     c.shadowBlur = pad / 2;
     c.drawImage(art.canvas, pad, pad, dw, dh);
@@ -3457,7 +3432,7 @@ function renderVictory(store: SpriteStore): void {
   outlinedText('GOAL!', 0, 0, '#ffd23f', u, 10);
   ctx.restore();
   ctx.font = `900 ${Math.min(31 * u, W * 0.055)}px 'Trebuchet MS', sans-serif`;
-  outlinedText(`${TOUR_TITLES[getActiveTour()]} COMPLETE`, W / 2, H * 0.24, '#ffffff', u, 6);
+  outlinedText(cupWins >= 3 && !state.cheated && !challenge ? '600 BILLION CHAMPION' : `${race.day ? 'DAILY FREN' : TOUR_TITLES[getActiveTour()]} COMPLETE`, W / 2, H * 0.24, '#ffffff', u, 6);
   ctx.font = `800 ${Math.min(23 * u, W * 0.042)}px 'Trebuchet MS', sans-serif`;
   outlinedText(
     `TIME BONUS  ${Math.ceil(state.finishTimeLeft)}s × ${TIME_BONUS_PER_SEC}  =  +${state.finishBonus.toLocaleString('en-GB')}`,
@@ -3567,7 +3542,7 @@ function renderGameOver(_store: SpriteStore): void {
     }
   }
 
-  if (card.entry) drawNameEntry(ctx, W, u, state.nameValue, state.time, card.entry);
+  if (card.entry) drawNameEntry(ctx, W, u, state.nameValue, state.time, card.entry, nameCursor);
 }
 
 function renderMuteBadge(): void {
@@ -3590,6 +3565,87 @@ const SIM_DT = 1 / 240;
 const MAX_FRAME = 0.05; // clamp big pauses (tab switch) rather than fast-forward
 let last = performance.now();
 let simAccum = 0;
+
+// Keep the menu's already-playing music quiet without touching persisted
+// audio settings or creating an AudioContext on a fresh, unattended page.
+function fadeTitleMusic(out: boolean): void {
+  if (!currentMusicUrl()) return;
+  const bus = getMusicDestination() as GainNode;
+  const now = bus.context.currentTime;
+  bus.gain.cancelScheduledValues(now);
+  bus.gain.setTargetAtTime(out ? 0 : getMusicGain(), now, .055);
+}
+
+function dismissShowcase(): boolean {
+  menuIdle.reset();
+  if (!showcase) return false;
+  showcase = undefined;
+  paintedTitle = '';
+  fadeTitleMusic(false);
+  return true;
+}
+
+function updateShowcase(now: number): void {
+  const store = state.store;
+  const available = state.phase === 'title' && !document.hidden && !reducedMotion.matches &&
+    !pit.screen && (!donateOverlay || donateOverlay.hidden) && recoveryPanel.hidden && !recoveryBusy &&
+    !document.activeElement?.matches('button:focus-visible') &&
+    state.time >= state.titleNotice.until &&
+    !document.getElementById('signet-login-dialog')?.getClientRects().length;
+  if (!menuIdle.due(now, available)) {
+    if (showcase) dismissShowcase();
+  } else if (!showcase && store) {
+    showcase = new AttractRide(selectedTour, selectedTour === 'stone' ? stoneTrack : roadTrack, id => store.has(id), garage.colour);
+    showcasePaint = 0;
+    fadeTitleMusic(true);
+  }
+}
+
+let padWakeHeld = false;
+let wakeKey = '';
+function consumeWake(e: Event): void {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+window.addEventListener('keydown', e => {
+  const key = e.code || e.key;
+  if (dismissShowcase() || (e.repeat && key === wakeKey)) {
+    wakeKey = key;
+    consumeWake(e);
+  }
+}, true);
+window.addEventListener('keyup', e => {
+  menuIdle.reset();
+  if (wakeKey && (e.code || e.key) === wakeKey) {
+    wakeKey = '';
+    consumeWake(e);
+  }
+}, true);
+
+// Swallow the entire wake gesture, including a touch's compatibility mouse
+// events. A mouse click may deliver its first pointermove immediately before
+// pointerdown, just as the menu buttons are coming back into view.
+let wakePointer = false;
+let wakeMoveUntil = 0;
+window.addEventListener('pointermove', () => {
+  if (dismissShowcase()) wakeMoveUntil = performance.now() + 180;
+}, true);
+window.addEventListener('pointerdown', e => {
+  wakePointer = dismissShowcase() || performance.now() < wakeMoveUntil;
+  wakeMoveUntil = 0;
+  if (wakePointer) consumeWake(e);
+}, true);
+for (const event of ['touchstart','mousedown','click'] as const) {
+  window.addEventListener(event, e => {
+    if (dismissShowcase() || (wakePointer && (event !== 'click' || e.detail !== 0))) consumeWake(e);
+    if (event === 'click') wakePointer = false;
+  }, { capture:true, passive:false });
+}
+window.addEventListener('wheel', e => {
+  if (dismissShowcase()) consumeWake(e);
+}, { capture:true, passive:false });
+window.addEventListener('focusin', dismissShowcase, true);
+
 const mobileRenderPacer = isTouch ? new MobileRenderPacer() : undefined;
 function frame(now: number): void {
   const rawMs = now - last;
@@ -3599,14 +3655,23 @@ function frame(now: number): void {
   // and the canvas would freeze at its old size (black bars on window growth).
   try {
     if (sceneSampled) adaptQuality(rawMs, now);
+    pollPad();
+    updateShowcase(now);
     simAccum += elapsed;
     while (simAccum >= SIM_DT) {
       simAccum -= SIM_DT;
-      update(SIM_DT);
+      if (showcase) showcase.step(SIM_DT);
+      else update(SIM_DT);
     }
     syncDomState();
-    if (now >= recoveryRefreshAt) { recoveryRefreshAt = now + 500; refreshRecoveryControls(); }
-    if (!mobileRenderPacer || mobileRenderPacer.shouldPaint(now, rawMs)) {
+    if (now >= recoveryRefreshAt && (state.phase === 'title' || state.phase === 'gameover')) {
+      recoveryRefreshAt = now + 500;
+      refreshRecoveryControls();
+    } else if (!recoveryPanel.hidden && state.phase !== 'title' && state.phase !== 'gameover') recoveryPanel.hidden = true;
+    // A silent cabinet loop needs less battery than a live ride. Keep polling
+    // every frame for immediate dismissal even on a high-refresh display.
+    if (showcase ? now >= showcasePaint : !mobileRenderPacer || mobileRenderPacer.shouldPaint(now, rawMs)) {
+      if (showcase) showcasePaint = now + 1000/30 - .5;
       resize();
       render();
     }
@@ -3621,6 +3686,13 @@ function frame(now: number): void {
 if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
   (window as unknown as { __hof: unknown }).__hof = {
     startRun,
+    // Drive the real input and simulation at a controlled clock in browser tests.
+    step: (ticks = 4) => {
+      pollPad();
+      for (let i = 0; i < ticks && state.phase === 'playing'; i++) update(SIM_DT);
+    },
+    get race() { return race; },
+    get ghost() { return rivalGhost; },
     setDistance: (m: number) => { score.distance = m; },
     freezeSpeed: (mul: number) => { player.speed = player.maxSpeed * mul; },
     pause: (v: boolean) => { devPaused = v; },
@@ -3654,7 +3726,7 @@ if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
     },
     showVictory: () => {
       if (state.phase !== 'playing') startRun();
-      score.distance = finishDistanceM();
+      score.distance = state.finishDistance;
       winRun();
     },
     // Nudge the rider off the tarmac so the off-road rumble can be exercised.
@@ -3681,6 +3753,7 @@ if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
     get score() { return score; },
     get musicUrl() { return currentMusicUrl(); },
     get renderQuality() { return quality; },
+    get bankCamera() { return bankCamera; },
     get lowDetail() { return lowDetail; },
     setLowDetail: (v: boolean) => { lowDetail = v; },
     setStaticScreens: (v: boolean) => { staticScreens = v; },
@@ -3700,12 +3773,8 @@ async function boot(): Promise<void> {
   // player may never reach onto the initial load. They're warmed just-in-time
   // instead: the run's first + next bed at startRun, the following bed at each
   // checkpoint (see startRun and the stage-change block in frame()).
-  // Restore the persisted identity (reconnects a NIP-07 session quietly) and
-  // warm the global gamestr board for the title screen. Both best-effort.
+  // Restore the persisted identity quietly. Boards load on demand.
   void restoreIdentity().catch(() => undefined);
-  void fetchGlobalBoard()
-    .then(entries => { state.globalBoard = entries; })
-    .catch(() => undefined);
   const store = new SpriteStore();
   brandPetrol(store);
   decorateTrack(roadTrack, buildSignVariants(store), buildBillboardVariants(store));
@@ -3720,6 +3789,7 @@ async function boot(): Promise<void> {
   // the bar; the title and the run start with everything decoded and resident.
   const toTitle = (): void => {
     brandPetrol(store);
+    buildSponsorStrip(store);
     // Rebuild + rescatter now the real art is in — this is also when the
     // rose-meme billboard first becomes available (its sticker art loads here).
     // Runs even if something (arcade handoff) already left the loading phase.

@@ -221,6 +221,7 @@ export function drawNameEntry(
   value: string,
   time: number,
   lay: NameLayout,
+  cursor = -1,
 ): void {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
@@ -249,14 +250,15 @@ export function drawNameEntry(
     const accent = k.act === 'ok' ? '#8fe6c4' : k.act === 'del' ? '#ff8a8a' : '#ffe9c7';
     const fill = k.act === 'ok' ? 'rgba(143,230,196,0.16)' : k.act === 'del' ? 'rgba(255,120,120,0.14)' : 'rgba(6,20,28,0.82)';
     roundRect(ctx, k.x, k.y, k.w, k.h, 6 * cu);
-    ctx.fillStyle = fill;
+    const focused = k === lay.rects[cursor];
+    ctx.fillStyle = focused ? '#ffd76b' : fill;
     ctx.fill();
     ctx.lineWidth = 1.4 * cu;
     ctx.strokeStyle = accent;
     ctx.globalAlpha = k.act === 'char' || k.act === 'space' ? 0.5 : 0.85;
     ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.fillStyle = accent;
+    ctx.fillStyle = focused ? '#06131c' : accent;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `900 ${k.act === 'char' ? lay.charPx : lay.actPx}px ${k.act === 'char' ? 'monospace' : "'Trebuchet MS', sans-serif"}`;
@@ -267,5 +269,17 @@ export function drawNameEntry(
   ctx.textAlign = 'center';
   ctx.font = `600 ${lay.hintPx}px 'Trebuchet MS', sans-serif`;
   ctx.fillStyle = 'rgba(255,255,255,0.72)';
-  ctx.fillText(HINT_TEXT, W / 2, lay.hintY);
+  ctx.fillText(cursor >= 0 ? 'A  SELECT    B  DELETE    START  SAVE' : HINT_TEXT, W / 2, lay.hintY);
+}
+
+/** Navigate uneven rows by the centres of the actual rendered keys. */
+export function moveCursor(keys: KeyRect[], index: number, dx: number, dy: number): number {
+  const current = keys[index];
+  if (!current) return keys.length - 1;
+  const rows = [...new Set(keys.map(k => k.y))];
+  const y = rows[(rows.indexOf(current.y) + dy + rows.length) % rows.length];
+  const row = keys.filter(k => k.y === y);
+  if (dx) return keys.indexOf(row[(row.indexOf(current) + dx + row.length) % row.length]);
+  const dist = (k: KeyRect) => Math.abs(k.x + k.w / 2 - current.x - current.w / 2);
+  return keys.indexOf(row.reduce((a, b) => dist(a) < dist(b) ? a : b));
 }

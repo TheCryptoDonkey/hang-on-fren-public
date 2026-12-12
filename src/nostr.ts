@@ -20,11 +20,12 @@ import { DEFAULT_READ_RELAYS, DEFAULT_WRITE_RELAYS } from './relays.js';
 import { consumeArcadeHandoff } from './arcade-handoff.js';
 import { observeLoginQr } from './login-qr.js';
 import { retainPersonalScore, discardPersonalScore, clearPublishedPersonalScore, pendingPersonalScores, type PendingPersonalScore } from './score-recovery.js';
+import { standings, type BoardId, type BoardEntry } from './standings.js';
 import { kv } from './kv.js';
 
 const GUEST_KEY = 'hangonfren:guest:v1';
 const MODE_KEY = 'hangonfren:identity-mode:v1';
-const BOARD_CACHE_KEY = 'hangonfren:gamestr-board:v2'; // v2: game-signed boards only
+const BOARD_CACHE_KEY = 'hangonfren:gamestr-board:v3'; // Per-tour results and daily scores
 const BOARD_CACHE_TTL_MS = 4 * 60 * 1000;
 const PUBLISH_TIMEOUT_MS = 4200;
 const FETCH_TIMEOUT_MS = 4200;
@@ -399,7 +400,7 @@ export interface SubmitScoreOptions {
   level: number;
   /** Which tour the run rode — the prehistoric stone tour publishes tagged and
    *  namespaced so it never mixes with the road boards. */
-  tour?: 'grand' | 'world' | 'stone';
+  tour?: 'grand' | 'world' | 'stone' | 'daily';
   /** Wall-clock ms bounds of the run — the claim service sanity-checks them. */
   startedAt: number;
   finishedAt: number;
@@ -439,13 +440,16 @@ export function clockOffsetMs(dateHeader: string | null, localNowMs: number): nu
  *  freshness (±60 s) and run staleness against ITS clock — so claims are
  *  submitted in server time. Best-effort: 0 when the service is unreachable
  *  (the claim POST would fail anyway). */
-async function fetchServerClockOffset(): Promise<number> {
+async function fetchClaimHealth(checkBoards: boolean): Promise<{offset: number; supported: boolean}> {
   try {
-    const res = await withClaimDeadline(FETCH_TIMEOUT_MS,
-      signal => fetch(`${CLAIM_API}/health`, { cache: 'no-store', signal }));
-    return clockOffsetMs(res.headers.get('date'), Date.now());
+    return await withClaimDeadline(FETCH_TIMEOUT_MS, async signal => {
+      const res = await fetch(`${CLAIM_API}/health`, { cache: 'no-store', signal });
+      const offset = clockOffsetMs(res.headers.get('date'), Date.now());
+      const supported = !checkBoards || (res.ok && (await res.json()).board_version >= 2);
+      return {offset, supported};
+    });
   } catch {
-    return 0;
+    return {offset: 0, supported: !checkBoards};
   }
 }
 
@@ -502,7 +506,12 @@ async function submitScoreAttempt(summary: RunSummary, opts: SubmitScoreOptions,
   // Shift the run's wall-clock bounds and the auth timestamp into server time;
   // both bounds move together, so the duration/wall-clock relation the service
   // checks is preserved.
-  const clockOffset = await fetchServerClockOffset();
+  // Older servers merge World Tour into Grand. Never post to that namespace.
+  const {offset: clockOffset, supported} = await fetchClaimHealth(opts.tour === 'world' || opts.tour === 'daily');
+  if (!supported) return null;
+  // Keep a daily on the UTC course that the player actually rode, even when
+  // a delayed retry or clock correction would move it across midnight.
+  const runOffset = opts.tour === 'daily' ? 0 : clockOffset;
 
   // Pin identity before awaiting either the clock or the signer. A personal
   // claim that cannot sign stays local and asks for the original account.
@@ -513,8 +522,8 @@ async function submitScoreAttempt(summary: RunSummary, opts: SubmitScoreOptions,
       score: summary.score,
       distance_m: summary.distanceM,
       duration_s: summary.durationS,
-      started_at: opts.startedAt + clockOffset,
-      finished_at: opts.finishedAt + clockOffset,
+      started_at: opts.startedAt + runOffset,
+      finished_at: opts.finishedAt + runOffset,
       run_id: opts.runId,
       roses: summary.roses,
       overtakes: summary.overtakes,
@@ -674,7 +683,7 @@ export interface GlobalScore {
 }
 
 interface BoardCache {
-  entries: GlobalScore[];
+  entries: BoardEntry[];
   fetchedAt: number;
 }
 
@@ -684,7 +693,7 @@ function readBoardCache(): BoardCache | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<BoardCache>;
     if (!Array.isArray(parsed.entries) || typeof parsed.fetchedAt !== 'number') return null;
-    return { entries: parsed.entries as GlobalScore[], fetchedAt: parsed.fetchedAt };
+    return { entries: parsed.entries as BoardEntry[], fetchedAt: parsed.fetchedAt };
   } catch {
     return null;
   }
@@ -697,50 +706,58 @@ function readBoardCache(): BoardCache | null {
  * top `limit` by score. Serves a short localStorage cache first so the title
  * screen isn't waiting on sockets.
  */
-export async function fetchGlobalBoard(limit = 5, force = false): Promise<GlobalScore[]> {
+let pendingBoard: Promise<BoardEntry[]> | undefined;
+export async function fetchGlobalBoard(limit = 5, force = false, board: BoardId = 'grand'): Promise<GlobalScore[]> {
+  const rows = await (pendingBoard ??= fetchEntries(force).finally(() => { pendingBoard = undefined; }));
+  return standings(rows, board, new Date().toISOString().slice(0,10), limit);
+}
+
+async function fetchEntries(force: boolean): Promise<BoardEntry[]> {
   const cached = readBoardCache();
   if (!force && cached && Date.now() - cached.fetchedAt < BOARD_CACHE_TTL_MS) {
-    return cached.entries.slice(0, limit);
+    return cached.entries;
   }
   const events = await Promise.all(READ_RELAYS.map(relay => fetchScoresFromRelay(relay)));
-  const bestByPlayer = new Map<string, GlobalScore>();
+  const unique = new Set<string>();
+  const entries: BoardEntry[] = [];
   const flat = events.flat();
   for (let i = 0; i < flat.length; i += 1) {
     const event = flat[i];
+    if (unique.has(event.id)) continue;
     // Schnorr verification is 1-3ms of field maths per event, and a relay dump
     // can be dozens of events — verified in a tight loop that lands mid-run,
     // it's a dropped-frames hitch. Yield to the frame between events so the
     // cost smears invisibly across time instead.
     if (i > 0) await new Promise(resolve => setTimeout(resolve, 0));
     if (!isValidScoreEvent(event)) continue;
+    unique.add(event.id);
     const tag = (name: string): string | undefined => event.tags.find(t => t[0] === name)?.[1];
     const score = Number(tag('score'));
     if (!Number.isFinite(score) || score <= 0) continue;
     if (tag('cheated') === 'true') continue;
-    // Prehistoric scores live on their own timeline: the 600B YEARS BC tour's
-    // pill/drift economy prices runs on a different scale, so the main TOP
-    // FRENS board stays road-tour only and BC runs board apart.
-    if (tag('tour') === 'stone') continue;
+    const tour = tag('tour') ?? 'grand';
+    if (tour !== 'grand' && tour !== 'world' && tour !== 'stone' && tour !== 'daily') continue;
+    const day = tag('day');
+    if (tour === 'daily' && !/^\d{4}-\d{2}-\d{2}$/.test(day ?? '')) continue;
     // Game-signed events attribute the player via the `p` tag; without one
     // there is nobody to credit, so the event is skipped.
     const player = tag('p');
     if (!player || !/^[0-9a-f]{64}$/i.test(player)) continue;
-    const entry: GlobalScore = {
+    const entry: BoardEntry = {
+      tour, day,
       pubkey: player.toLowerCase(),
       name: (tag('playerName') ?? tag('player') ?? `${player.slice(0, 8)}…`).slice(0, MAX_NAME_LEN),
       score: Math.floor(score),
       distanceM: Number(tag('distance')) || 0,
       at: event.created_at,
     };
-    const existing = bestByPlayer.get(entry.pubkey);
-    if (!existing || entry.score > existing.score) bestByPlayer.set(entry.pubkey, entry);
+    entries.push(entry);
   }
-  const entries = Array.from(bestByPlayer.values()).sort((a, b) => b.score - a.score).slice(0, 20);
   if (entries.length || !cached) {
     try { kv.setItem(BOARD_CACHE_KEY, JSON.stringify({ entries, fetchedAt: Date.now() })); } catch { /* ignore */ }
   }
   const out = entries.length ? entries : cached?.entries ?? [];
-  return out.slice(0, limit);
+  return out;
 }
 
 function isValidScoreEvent(event: SignedEvent): boolean {

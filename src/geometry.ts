@@ -1,3 +1,6 @@
+import { clamp } from './util.js';
+import type { SideKind } from './stages.js';
+
 // The SINGLE source of truth for how wide each sprite is, as a fraction of the
 // full road width. Both the renderer (how wide a sprite is DRAWN) and collision
 // (how wide its HITBOX is) read from here, so the hitbox matches what you see by
@@ -6,7 +9,7 @@
 // something I did" complaints: the tables drifted apart. Now they can't.
 
 export const SPRITE_WORLD_WIDTH: Record<string, number> = {
-  rose: 0.13,
+  rose: 0.21,
   'pickup-petrol': 0.13,
   'pickup-cake': 0.14,
   'pickup-wholecake': 0.16,
@@ -34,12 +37,16 @@ export const SPRITE_WORLD_WIDTH: Record<string, number> = {
   'hazard-hole': 0.3,
   'car-lambo': 0.34,
   'car-ferrari': 0.34,
+  'car-formula': 0.34,
+  'car-roadster': 0.3,
   'car-porsche': 0.32,
+  'car-continental': 0.34,
   'car-bentley': 0.32,
   'car-banger': 0.3,
   // Regional working vehicles — wider (they're vans, buses, trucks, tractors),
   // so the hitbox tells the truth about their bulk.
   'car-camper': 0.32,
+  'car-alder': 0.37,
   'car-bus': 0.36,
   'car-plough': 0.36,
   'car-pickup': 0.32,
@@ -49,12 +56,13 @@ export const SPRITE_WORLD_WIDTH: Record<string, number> = {
   'car-tractor': 0.32,
   'car-jeep': 0.31,
   'car-firetruck': 0.37,
-  'prop-palm': 0.52,
-  'prop-coconut': 0.5,
-  'prop-cypress': 0.4,
+  'prop-stonepine': 0.85,
+  'prop-palm': 0.77,
+  'prop-coconut': 0.72,
+  'prop-cypress': 0.27,
   'prop-pine': 0.5,
-  'prop-fir': 0.46,
-  'prop-blossom': 0.44,
+  'prop-fir': 0.68,
+  'prop-blossom': 0.71,
   'prop-lamp': 0.16,
   'prop-parasol': 0.34,
   'prop-flowers': 0.3,
@@ -69,11 +77,11 @@ export const SPRITE_WORLD_WIDTH: Record<string, number> = {
   'prop-neon': 0.4,
   'prop-skyscraper': 1.35,
   'prop-pagoda': 1.0,
-  'prop-maple': 0.5,
+  'prop-maple': 0.75,
   'prop-barn': 1.05,
   'prop-reed': 0.36,
   'prop-lighthouse': 0.7,
-  'prop-deadtree': 0.44,
+  'prop-deadtree': 0.53,
   'prop-lavarock': 0.9,
   // 600B world-tour landmarks
   'prop-mill': 1.2,
@@ -114,6 +122,7 @@ export function setPickupScale(scale: number): void {
  * prop's footprint — they're the same structure with different faces.
  */
 function baseSprite(sprite: string): string {
+  if (sprite === 'prop-terrace') return 'prop-villa';
   if (sprite.startsWith('sign-')) return 'prop-sign';
   if (sprite.startsWith('billboard-')) return 'prop-billboard';
   return sprite;
@@ -131,6 +140,7 @@ export function spriteWorldWidth(sprite: string): number {
 // verge dressing with transparent/forgiving edges. This is the collision "mask"
 // for world-space physics.
 const SCENERY_HIT_HALF_WIDTH: Record<string, number | null> = {
+  'prop-stonepine': 0.08,
   'prop-palm': 0.07,
   'prop-coconut': 0.07,
   'prop-cypress': 0.08,
@@ -183,4 +193,16 @@ export function sceneryHitHalfWidth(sprite: string): number | null {
   return Object.prototype.hasOwnProperty.call(SCENERY_HIT_HALF_WIDTH, name)
     ? SCENERY_HIT_HALF_WIDTH[name]
     : 0.08;
+}
+
+
+// Both collision and the renderer keep solid objects on the dry verge.
+export const VERGE = 3.1;
+export function sceneryOffset(sprite: string, offset: number, side: SideKind): number {
+  return side === 'flat' ? offset
+    : Math.sign(offset) * Math.min(Math.abs(offset), VERGE - spriteWorldWidth(sprite) / 2);
+}
+
+export function pickupLift(bob: number): number {
+  return .21 + clamp(bob, -.05, .05) * 1.6;
 }

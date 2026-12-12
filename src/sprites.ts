@@ -4,11 +4,25 @@
 // has a code-drawn fallback so the game renders even with no art on disk.
 
 import { assetUrl } from './asset-url.js';
+import vehicleFrames from './vehicle-frames.json';
+import vehicleRevisions from './vehicle-revisions.json';
 
 export interface SpriteImage {
   canvas: HTMLCanvasElement;
   w: number;
   h: number;
+  medium?: HTMLCanvasElement;
+  small?: HTMLCanvasElement;
+  // Blender views all share the same pixels per metre. Keep the axle contact
+  // point in the trimmed tile instead of re-centring the wheel on each swap.
+  axleX?: number;
+  axleY?: number;
+  // Head joint in pixels relative to the tyre contact, including the lean.
+  headX?: number;
+  headY?: number;
+  // Ground projection of the lowest part of the tumbling chassis.
+  contact?: { x: number; y: number; lift: number };
+  views?: SpriteImage[];
 }
 
 const ALPHA_FLOOR = 64; // pixels below this alpha are erased (removes the glow)
@@ -58,7 +72,7 @@ async function loadFullBleed(url: string): Promise<SpriteImage | null> {
 
 /** Art that needs no alpha trim: name prefixes of full-bleed rectangles. */
 function isFullBleed(name: string): boolean {
-  return name.startsWith('horizon-') || name === 'title-art';
+  return name.startsWith('horizon-') || name.startsWith('badge-') || name === 'title-art';
 }
 
 /** Load an image, erase sub-floor alpha, and trim to the opaque bounding box. */
@@ -101,6 +115,25 @@ function bake(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => voi
   const { canvas, ctx } = makeCanvas(w, h);
   draw(ctx);
   return { canvas, w, h };
+}
+
+const vehicles: Record<string, number[][]> = vehicleFrames;
+const revisions: Record<string, string> = vehicleRevisions;
+
+async function loadVehicle(url: string, frames: number[][], revision: string): Promise<SpriteImage | null> {
+  const w = Math.max(...frames.map(f => f[0]+f[2])) + 2;
+  const h = Math.max(...frames.map(f => f[1]+f[3])) + 2;
+  // Even a plate-only edit must bypass the previous service-worker entry.
+  const img = await loadImage(url.startsWith('blob:') ? url : url + '?sheet=' + revision);
+  if (!img || img.width !== w || img.height !== h) return null;
+  const views = frames.map(([x,y,w,h,axleX,axleY,dx,dy,lift]): SpriteImage => {
+    if (x+w > img.width || y+h > img.height) throw new Error('Invalid frame in ' + url);
+    const {canvas,ctx} = makeCanvas(w,h);
+    ctx.drawImage(img, x,y,w,h, 0,0,w,h);
+    return lift === undefined ? {canvas,w,h,axleX,axleY,headX:dx,headY:dy}
+      : {canvas,w,h,axleX,axleY,contact:{x:dx,y:dy,lift}};
+  });
+  return { ...views[0], views };
 }
 
 // ---- code-drawn fallbacks --------------------------------------------------
@@ -1241,6 +1274,7 @@ function fallbackCar(): SpriteImage {
 // always catch cars up from behind.
 
 interface CarSpec {
+  registration?: string;
   w: number;
   h: number;
   body: string;
@@ -1697,26 +1731,42 @@ function makeCarSprite(spec: CarSpec): SpriteImage {
     // cell ≈ 3 native px → ~50px-wide art; step 40 → ~6 shades a channel to dither
     // between. Tuned to read as 32-bit at the sizes traffic is actually drawn.
     pixelDither(ctx, w, h, 3, 40);
+    // The fallback must keep the same plate even if the vehicle pack
+    // is unavailable. Letter it after dithering to preserve the strokes.
+    if (spec.registration) {
+      const py = bumpY - plH/2 - h*.006;
+      ctx.fillStyle = '#ffda62';
+      ctx.fillRect(cx-plW*.6, py-plH*.65, plW*1.2, plH*1.3);
+      ctx.fillStyle = '#101019';
+      ctx.font = 'bold '+Math.round(plH*1.13)+'px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(spec.registration,cx,py,plW*1.09);
+    }
   });
 }
 
 const CAR_SPECS: Record<string, CarSpec> = {
-  'car-lambo': { w: 162, h: 96, body: '#ffcf1a', bodyDark: '#c99b00', roof: '#1b1b24', glass: '#2b3048', tail: '#ff3b3b', trim: '#111', stance: 'low', spoiler: true },
-  'car-ferrari': { w: 158, h: 98, body: '#e01122', bodyDark: '#9c0a16', roof: '#2a0e12', glass: '#3a2030', tail: '#ff6161', trim: '#111', stance: 'low', spoiler: true, roundTail: true },
+  'car-roadster': { w: 150, h: 96, body: '#f14792', bodyDark: '#ac195c', roof: '#311836', glass: '#364456', tail: '#ff2747', trim: '#262338', stance: 'low', roundTail: true, registration: 'AJ M4N' },
+  'car-formula': { w: 164, h: 80, body: '#123038', bodyDark: '#051420', roof: '#101020', glass: '#2d4755', tail: '#ff293b', trim: '#6af8bc', stance: 'low', spoiler: true },
+  'car-lambo': { w: 162, h: 96, body: '#ffcf1a', bodyDark: '#c99b00', roof: '#1b1b24', glass: '#2b3048', tail: '#ff3b3b', trim: '#111', stance: 'low', spoiler: true, registration: 'K1TH M00T' },
+  'car-ferrari': { w: 158, h: 98, body: '#e01122', bodyDark: '#9c0a16', roof: '#2a0e12', glass: '#3a2030', tail: '#ff6161', trim: '#111', stance: 'low', spoiler: true, roundTail: true, registration: 'R0SE 21' },
   'car-porsche': { w: 150, h: 100, body: '#d9dee4', bodyDark: '#9aa0a8', roof: '#c2c8ce', glass: '#2b3040', tail: '#e23b3b', trim: '#333', stance: 'mid', spoiler: true, roundTail: true },
-  'car-bentley': { w: 150, h: 116, body: '#123f2e', bodyDark: '#0c2a1f', roof: '#0e3325', glass: '#274850', tail: '#e04b4b', trim: '#c9b981', stance: 'tall' },
+  'car-continental': { w: 162, h: 106, body: '#004225', bodyDark: '#002614', roof: '#00391f', glass: '#07111a', tail: '#fc2746', trim: '#bebfbf', stance: 'mid', roundTail: true, registration: 'N1 NDY' },
+  'car-bentley': { w: 150, h: 116, body: '#004225', bodyDark: '#0c2a1f', roof: '#0e3325', glass: '#07111a', tail: '#e04b4b', trim: '#c9b981', stance: 'tall', registration: 'N1 NDY' },
   'car-banger': { w: 150, h: 112, body: '#7a6a45', bodyDark: '#584c31', roof: '#6a5c3d', glass: '#38402f', tail: '#c05a3a', trim: '#3a3a3a', stance: 'mid', rust: true },
   // --- regional traffic: the vehicles that belong to each place --------------
   // The vehicles you meet belong to the road you are on — coaches and ploughs on
   // the mountain, pickups and buggies in the canyon, cabs and squad cars in the
   // city, tractors in the valley — so the traffic itself tells you where you are.
   'car-camper': { w: 152, h: 126, body: '#f2ede0', bodyDark: '#cfc7b4', roof: '#e8c34a', glass: '#3c4a52', tail: '#e05a4a', trim: '#c9752f', stance: 'box', rack: true },
+  'car-alder': { w: 165, h: 177, body: '#c2883a', bodyDark: '#765022', roof: '#62482e', glass: '#2b3c46', tail: '#ff2f36', trim: '#efbf46', stance: 'box', registration: 'R3T 4RD' },
   'car-bus': { w: 168, h: 134, body: '#2f6fb5', bodyDark: '#204d80', roof: '#e8edf2', glass: '#2b3a4a', tail: '#e04b4b', trim: '#d8dde2', stance: 'box' },
   'car-plough': { w: 166, h: 130, body: '#f2a01e', bodyDark: '#c47a0c', roof: '#d98f16', glass: '#33403c', tail: '#e04b4b', trim: '#2f3338', stance: 'box', blade: '#d94f2a', beacon: '#ffb43c', bigWheels: true },
   'car-pickup': { w: 156, h: 116, body: '#c98a52', bodyDark: '#a06a3a', roof: '#b57a45', glass: '#3e4a44', tail: '#d95a3a', trim: '#3a3a3a', stance: 'mid', bigWheels: true, rust: true },
   'car-buggy': { w: 140, h: 104, body: '#e5484d', bodyDark: '#b52f36', roof: '#2a2a30', glass: '#2a2a30', tail: '#ffb43c', trim: '#2a2a30', stance: 'mid', cage: true, bigWheels: true },
   'car-taxi': { w: 152, h: 106, body: '#f5c518', bodyDark: '#c69c0a', roof: '#f5c518', glass: '#26303f', tail: '#e04b4b', trim: '#1b1b20', stance: 'mid', taxiSign: '#1b1b20' },
-  'car-police': { w: 154, h: 106, body: '#f2f4f6', bodyDark: '#c2c6cc', roof: '#1c2740', glass: '#26303f', tail: '#e04b4b', trim: '#1c2740', stance: 'mid', lightbar: true },
+  'car-police': { w: 154, h: 106, body: '#f2f4f6', bodyDark: '#c2c6cc', roof: '#1c2740', glass: '#26303f', tail: '#e04b4b', trim: '#1c2740', stance: 'mid', lightbar: true, registration: 'JED F3D' },
   'car-tractor': { w: 148, h: 128, body: '#3f8f3a', bodyDark: '#2c6b28', roof: '#2c6b28', glass: '#3c4a3c', tail: '#e04b4b', trim: '#e8b13c', stance: 'box', beacon: '#ffb43c', bigWheels: true },
   'car-jeep': { w: 148, h: 116, body: '#5a6b46', bodyDark: '#3f4d31', roof: '#3f4d31', glass: '#39433c', tail: '#d95a3a', trim: '#2a2a2a', stance: 'tall', bigWheels: true },
   'car-firetruck': { w: 172, h: 136, body: '#d4232b', bodyDark: '#9c151c', roof: '#e8e8e0', glass: '#2b3a4a', tail: '#ffb43c', trim: '#e8e8e0', stance: 'box', ladder: true, beacon: '#ff4d4d' },
@@ -1947,6 +1997,7 @@ function fallbackFourTwenty(): SpriteImage {
 }
 
 const FALLBACKS: Record<string, () => SpriteImage> = {
+  'prop-stonepine': fallbackPine,
   'prop-palm': fallbackPalm,
   'prop-coconut': fallbackCoconut,
   'prop-cypress': fallbackCypress,
@@ -1956,6 +2007,7 @@ const FALLBACKS: Record<string, () => SpriteImage> = {
   'prop-lamp': fallbackLamp,
   'prop-parasol': fallbackParasol,
   'prop-flowers': fallbackFlowers,
+  'prop-terrace': fallbackVilla,
   'prop-villa': fallbackVilla,
   'prop-beachhut': fallbackBeachHut,
   'prop-chalet': fallbackChalet,
@@ -1980,7 +2032,6 @@ const FALLBACKS: Record<string, () => SpriteImage> = {
   mammoth: fallbackMammoth,
   'caveman-straight': fallbackCavemanCar,
   'caveman-lean-right': fallbackCavemanCar,
-  'caveman-wipeout': fallbackCavemanCar,
   // (No fallbacks for the '-2'/'-3' animation frames or a lean-left: rider.ts
   // must see a MISS for those so it can fall back to frame 1 / mirroring.)
   'finish-line-cavewomen': fallbackFinishGirls,
@@ -1999,14 +2050,17 @@ const FALLBACKS: Record<string, () => SpriteImage> = {
   'car-classic': fallbackCar,
   'car-van': fallbackCar,
   'scooter-rival': fallbackCar,
+  'car-roadster': () => makeCarSprite(CAR_SPECS['car-roadster']),
+  'car-formula': () => makeCarSprite(CAR_SPECS['car-formula']),
   'car-lambo': () => makeCarSprite(CAR_SPECS['car-lambo']),
   'car-ferrari': () => makeCarSprite(CAR_SPECS['car-ferrari']),
   'car-porsche': () => makeCarSprite(CAR_SPECS['car-porsche']),
+  'car-continental': () => makeCarSprite(CAR_SPECS['car-continental']),
   'car-bentley': () => makeCarSprite(CAR_SPECS['car-bentley']),
   'car-banger': () => makeCarSprite(CAR_SPECS['car-banger']),
-  // Regional working vehicles — all code-drawn (no PNG art), so the generator IS
-  // the art. Each is dressed to read as its region's traffic at a glance.
+  // Regional vehicle fallbacks if a Blender sheet cannot be decoded.
   'car-camper': () => makeCarSprite(CAR_SPECS['car-camper']),
+  'car-alder': () => makeCarSprite(CAR_SPECS['car-alder']),
   'car-bus': () => makeCarSprite(CAR_SPECS['car-bus']),
   'car-plough': () => makeCarSprite(CAR_SPECS['car-plough']),
   'car-pickup': () => makeCarSprite(CAR_SPECS['car-pickup']),
@@ -2035,26 +2089,19 @@ const FALLBACKS: Record<string, () => SpriteImage> = {
 };
 
 export const ART_URLS: Record<string, string> = {
-  'hero-straight': assetUrl('art/hero-straight.webp'),
-  'hero-lean-left': assetUrl('art/hero-lean-left.webp'),
-  'hero-lean-right': assetUrl('art/hero-lean-right.webp'),
-  'hero-wipeout': assetUrl('art/hero-wipeout.webp'),
+  'badge-billion': assetUrl('art/600-billion.webp'),
+  'badge-anvil': assetUrl('art/forgesworn-anvil.png'),
+  'hero-straight': assetUrl('art/motor-hero.webp'),
+  'hero-hair': assetUrl('art/motor-hero-hair.webp'),
+  'hero-wipeout': assetUrl('art/motor-hero-wipeout.webp'),
   // 600B YEARS BC — the prehistoric tour's log car, beasts, pickups and scenery.
-  // The '-2' frames flip with frame 1 at speed (turning stone wheels); the
-  // wipeout stages animate the tumble. One lean frame, mirrored (hero style).
-  'caveman-straight': assetUrl('art/caveman-straight.webp'),
-  'caveman-straight-2': assetUrl('art/caveman-straight-2.webp'),
-  // ONE lean frame, mirrored for left (no '-2' flip: the generated lean pair
-  // drifted too much between frames and the flip read as wobble, not wheels).
-  'caveman-lean-right': assetUrl('art/caveman-lean-right.webp'),
-  'caveman-wipeout': assetUrl('art/caveman-wipeout.webp'),
-  'caveman-wipeout-2': assetUrl('art/caveman-wipeout-2.webp'),
-  'caveman-wipeout-3': assetUrl('art/caveman-wipeout-3.webp'),
-  'finish-line-cavewomen': assetUrl('art/finish-line-cavewomen.webp'),
+  'caveman-straight': assetUrl('art/motor-stone-hero.webp'),
+  'caveman-wipeout': assetUrl('art/motor-caveman-wipeout.webp'),
+  'finish-line-cavewomen': assetUrl('art/finish-stone.webp'),
   'victory-cavemen': assetUrl('art/victory-cavemen.webp'),
-  'dino-trex': assetUrl('art/dino-trex.webp'),
-  'dino-raptor': assetUrl('art/dino-raptor.webp'),
-  mammoth: assetUrl('art/mammoth.webp'),
+  'dino-trex': assetUrl('art/motor-dino-trex.webp'),
+  'dino-raptor': assetUrl('art/motor-dino-raptor.webp'),
+  mammoth: assetUrl('art/motor-mammoth.webp'),
   'pickup-joint': assetUrl('art/pickup-joint.webp'),
   'pickup-pill': assetUrl('art/pickup-pill.webp'),
   'pickup-crystal': assetUrl('art/pickup-crystal.webp'),
@@ -2068,48 +2115,53 @@ export const ART_URLS: Record<string, string> = {
   'horizon-jurassic': assetUrl('art/horizon-jurassic.webp'),
   'horizon-jurassic-night': assetUrl('art/horizon-jurassic-night.webp'),
   'horizon-jurassic-eruption': assetUrl('art/horizon-jurassic-eruption.webp'),
-  'car-classic': assetUrl('art/car-classic.webp'),
-  'car-van': assetUrl('art/car-van.webp'),
-  'scooter-rival': assetUrl('art/scooter-rival.webp'),
-  'car-lambo': assetUrl('art/car-lambo.webp'),
-  'car-ferrari': assetUrl('art/car-ferrari.webp'),
-  'car-porsche': assetUrl('art/car-porsche.webp'),
-  'car-bentley': assetUrl('art/car-bentley.webp'),
-  'car-banger': assetUrl('art/car-banger.webp'),
-  // Regional working traffic — gpt-image-1.5 sprites (dithered makeCarSprite is
-  // the fallback until these load / if the PNG is missing).
-  'car-camper': assetUrl('art/car-camper.webp'),
-  'car-bus': assetUrl('art/car-bus.webp'),
-  'car-plough': assetUrl('art/car-plough.webp'),
-  'car-pickup': assetUrl('art/car-pickup.webp'),
-  'car-buggy': assetUrl('art/car-buggy.webp'),
-  'car-taxi': assetUrl('art/car-taxi.webp'),
-  'car-police': assetUrl('art/car-police.webp'),
-  'car-tractor': assetUrl('art/car-tractor.webp'),
-  'car-jeep': assetUrl('art/car-jeep.webp'),
-  'car-firetruck': assetUrl('art/car-firetruck.webp'),
-  'prop-palm': assetUrl('art/prop-palm.webp'),
-  'prop-coconut': assetUrl('art/prop-coconut.webp'),
-  'prop-cypress': assetUrl('art/prop-cypress.webp'),
+  'car-classic': assetUrl('art/motor-car-classic.webp'),
+  'car-van': assetUrl('art/motor-car-van.webp'),
+  'scooter-rival': assetUrl('art/motor-scooter-rival.webp'),
+  'car-roadster': assetUrl('art/motor-car-roadster.webp'),
+  'car-formula': assetUrl('art/motor-car-formula.webp'),
+  'car-lambo': assetUrl('art/motor-car-lambo.webp'),
+  'car-ferrari': assetUrl('art/motor-car-ferrari.webp'),
+  'car-porsche': assetUrl('art/motor-car-porsche.webp'),
+  'car-continental': assetUrl('art/motor-car-continental.webp'),
+  'car-bentley': assetUrl('art/motor-car-bentley.webp'),
+  'car-banger': assetUrl('art/motor-car-banger.webp'),
+  // Regional working traffic, also rendered from Blender.
+  'car-camper': assetUrl('art/motor-car-camper.webp'),
+  'car-alder': assetUrl('art/motor-car-alder.webp'),
+  'car-bus': assetUrl('art/motor-car-bus.webp'),
+  'car-plough': assetUrl('art/motor-car-plough.webp'),
+  'car-pickup': assetUrl('art/motor-car-pickup.webp'),
+  'car-buggy': assetUrl('art/motor-car-buggy.webp'),
+  'car-taxi': assetUrl('art/motor-car-taxi.webp'),
+  'car-police': assetUrl('art/motor-car-police.webp'),
+  'car-tractor': assetUrl('art/motor-car-tractor.webp'),
+  'car-jeep': assetUrl('art/motor-car-jeep.webp'),
+  'car-firetruck': assetUrl('art/motor-car-firetruck.webp'),
+  'prop-stonepine': assetUrl('art/grove-stonepine.webp'),
+  'prop-palm': assetUrl('art/grove-palm.webp'),
+  'prop-coconut': assetUrl('art/grove-coconut.webp'),
+  'prop-cypress': assetUrl('art/grove-cypress.webp'),
   'prop-pine': assetUrl('art/prop-pine.webp'),
-  'prop-fir': assetUrl('art/prop-fir.webp'),
-  'prop-blossom': assetUrl('art/prop-blossom.webp'),
+  'prop-fir': assetUrl('art/grove-fir.webp'),
+  'prop-blossom': assetUrl('art/grove-blossom.webp'),
   'prop-lamp': assetUrl('art/prop-lamp.webp'),
   'prop-parasol': assetUrl('art/prop-parasol.webp'),
-  'prop-flowers': assetUrl('art/prop-flowers.webp'),
-  'prop-villa': assetUrl('art/prop-villa.webp'),
-  'prop-beachhut': assetUrl('art/prop-beachhut.webp'),
+  'prop-flowers': assetUrl('art/riviera-flowers.webp'),
+  'prop-terrace': assetUrl('art/riviera-terrace.webp'),
+  'prop-villa': assetUrl('art/riviera-villa.webp'),
+  'prop-beachhut': assetUrl('art/riviera-beachhut.webp'),
   'prop-chalet': assetUrl('art/prop-chalet.webp'),
   'prop-cactus': assetUrl('art/prop-cactus.webp'),
   'prop-adobe': assetUrl('art/prop-adobe.webp'),
   'prop-neon': assetUrl('art/prop-neon.webp'),
   'prop-skyscraper': assetUrl('art/prop-skyscraper.webp'),
   'prop-pagoda': assetUrl('art/prop-pagoda.webp'),
-  'prop-maple': assetUrl('art/prop-maple.webp'),
+  'prop-maple': assetUrl('art/grove-maple.webp'),
   'prop-barn': assetUrl('art/prop-barn.webp'),
   'prop-reed': assetUrl('art/prop-reed.webp'),
   'prop-lighthouse': assetUrl('art/prop-lighthouse.webp'),
-  'prop-deadtree': assetUrl('art/prop-deadtree.webp'),
+  'prop-deadtree': assetUrl('art/grove-deadtree.webp'),
   'prop-lavarock': assetUrl('art/prop-lavarock.webp'),
   'prop-mill': assetUrl('art/prop-mill.webp'),
   'prop-clocktower': assetUrl('art/prop-clocktower.webp'),
@@ -2117,7 +2169,7 @@ export const ART_URLS: Record<string, string> = {
   'prop-tajmahal': assetUrl('art/prop-tajmahal.webp'),
   'prop-gate': assetUrl('art/prop-gate.webp'),
   'prop-finish': assetUrl('art/prop-finish-decorated.webp'),
-  'finish-line-girls': assetUrl('art/finish-line-girls.webp'),
+  'finish-line-girls': assetUrl('art/finish-riviera.webp'),
   'prop-sign': assetUrl('art/prop-sign.webp'),
   // Raw sticker art for the rose-meme billboard; composited onto the hoarding
   // by buildBillboardVariants, never drawn directly.
@@ -2202,8 +2254,7 @@ export class SpriteStore {
 // 'WE ARE NOT A CULT' graduated to the big billboards below.
 export const SIGN_TEXTS = ['600.wtf', '4.20 AM', 'GM'] as const;
 
-// Big-billboard texts — the 600 000 000 000 meme lore, writ large. The digits
-// stack four rows deep, like the neon sign in the sticker art.
+// Original 600 000 000 000 poster slogans.
 export const BILLBOARD_TEXTS = ['WE ARE\nNOT A CULT', '600\nBILLION', 'LET THEM EAT\n600 BILLION'] as const;
 
 function drawFittedText(ctx: CanvasRenderingContext2D, lines: string[], cx: number, cy: number, maxW: number, maxH: number): void {
@@ -2254,12 +2305,12 @@ export function buildSignVariants(store: SpriteStore): string[] {
     const name = `sign-${i}`;
     const { canvas, ctx } = makeCanvas(base.w, base.h);
     ctx.drawImage(base.canvas, 0, 0);
-    // Plaque across the panel area (upper ~46% of the billboard).
+    // Leave the illuminated arrow above the panel in view.
     const pw = base.w * 0.86;
-    const ph = base.h * 0.4;
+    const ph = base.h * 0.284;
     const px = (base.w - pw) / 2;
-    const py = base.h * 0.05;
-    ctx.fillStyle = 'rgba(10, 26, 34, 0.86)';
+    const py = base.h * 0.193;
+    ctx.fillStyle = '#0a1a22';
     ctx.strokeStyle = '#ffd76b';
     ctx.lineWidth = Math.max(2, base.w * 0.012);
     ctx.beginPath();
@@ -2280,11 +2331,41 @@ export function buildSignVariants(store: SpriteStore): string[] {
   return names;
 }
 
-/**
- * Build billboard variants as proper one-glance arcade posters rather than text
- * floating on black: strong colour fields, giant type, simple meme imagery and
- * — once loaded — two bespoke illustrated faces.
- */
+// The secret handshake is a pair of crossed feet. Mirror the shoes only.
+function drawHandshake(ctx: CanvasRenderingContext2D): void {
+  ctx.fillStyle = '#ffcf38';
+  ctx.beginPath();
+  ctx.arc(85, 103, 62, 0, Math.PI * 2);
+  ctx.fill();
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(85, 102);
+    ctx.scale(side, 1);
+    ctx.rotate(-0.58);
+    ctx.strokeStyle = '#0d1026';
+    ctx.lineWidth = 6;
+    ctx.fillStyle = side === 1 ? '#00c1aa' : '#ff405a';
+    ctx.fillRect(-16, -104, 34, 121);
+    ctx.strokeRect(-16, -104, 34, 121);
+    ctx.beginPath();
+    ctx.moveTo(-19, 7);
+    ctx.lineTo(20, 7);
+    ctx.quadraticCurveTo(23, 21, 44, 23);
+    ctx.quadraticCurveTo(63, 24, 61, 47);
+    ctx.lineTo(-19, 47);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff9df';
+    ctx.fillRect(-16, 34, 74, 10);
+    ctx.fillRect(-13, -10, 28, 8);
+    ctx.fillRect(8, 14, 13, 5);
+    ctx.fillRect(14, 22, 13, 5);
+    ctx.restore();
+  }
+}
+
+/** Bake the roadside posters once when the sprite set changes. */
 export function buildBillboardVariants(store: SpriteStore): string[] {
   const base = store.get('prop-billboard');
   if (!base) return [];
@@ -2293,6 +2374,9 @@ export function buildBillboardVariants(store: SpriteStore): string[] {
   const make = (name: string, draw: (ctx: CanvasRenderingContext2D) => void): void => {
     const { canvas, ctx } = makeCanvas(base.w, base.h);
     ctx.drawImage(base.canvas, 0, 0);
+    ctx.beginPath();
+    ctx.rect(f.x, f.y, f.w, f.h);
+    ctx.clip();
     draw(ctx);
     store.set(name, { canvas, w: base.w, h: base.h });
     names.push(name);
@@ -2340,34 +2424,25 @@ export function buildBillboardVariants(store: SpriteStore): string[] {
       ctx.stroke();
     }
     ctx.fillStyle = '#8fe6c4';
-    ctx.font = `900 ${f.h * 0.67}px 'Trebuchet MS', sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
     ctx.shadowColor = '#16d6af';
     ctx.shadowBlur = 14;
-    ctx.fillText('600', f.x + f.w * 0.31, f.y + f.h * 0.49);
+    drawFittedText(ctx, ['600'], 98, 87, 149, 99);
     ctx.shadowBlur = 0;
     ctx.fillStyle = '#ffd76b';
-    drawFittedText(ctx, ['BILLION'], f.x + f.w * 0.72, f.y + f.h * 0.46, f.w * 0.48, f.h * 0.42);
+    drawFittedText(ctx, ['BILLION'], 266, 90, 174, 61);
     ctx.fillStyle = '#ffffff';
-    ctx.font = `800 ${f.h * 0.105}px 'Trebuchet MS', sans-serif`;
-    ctx.fillText('STILL NOT ENOUGH CAKE', f.x + f.w * 0.69, f.y + f.h * 0.77);
+    drawFittedText(ctx, ['STILL NOT ENOUGH CAKE'], 190, 152, 313, 29);
   });
 
   const donkeyCake = store.get('billboard-donkey-cake-art');
   if (donkeyCake) {
     make('billboard-donkey-cake', ctx => {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(f.x, f.y, f.w, f.h);
-      ctx.clip();
       drawImageCover(ctx, donkeyCake, f.x, f.y, f.w, f.h);
       const shade = ctx.createLinearGradient(f.x, f.y + f.h * 0.52, f.x, f.y + f.h);
       shade.addColorStop(0, 'rgba(0,0,0,0)');
       shade.addColorStop(1, 'rgba(0,0,0,0.88)');
       ctx.fillStyle = shade;
       ctx.fillRect(f.x, f.y, f.w, f.h);
-      ctx.restore();
       ctx.fillStyle = '#fff4d6';
       ctx.shadowColor = '#000000';
       ctx.shadowBlur = 8;
@@ -2394,7 +2469,107 @@ export function buildBillboardVariants(store: SpriteStore): string[] {
       ctx.shadowBlur = 0;
     });
   }
+
+  // Poster coordinates use the same 380 × 300 cabinet as the originals.
+  const sticker = (ctx: CanvasRenderingContext2D, key: string, x: number, y: number, size: number): void => {
+    const img = store.get(key);
+    if (!img) return;
+    const k = size / Math.max(img.w, img.h);
+    ctx.drawImage(img.canvas, x - img.w * k / 2, y - img.h * k / 2, img.w * k, img.h * k);
+  };
+  make('billboard-secret-handshake', ctx => {
+    billboardFaceGradient(ctx, '#502077', '#150d34');
+    ctx.save();
+    ctx.translate(8, 0);
+    ctx.scale(0.9, 1);
+    drawHandshake(ctx);
+    ctx.restore();
+    ctx.fillStyle = '#ffda47';
+    drawFittedText(ctx, ['SECRET'], 256, 80, 188, 56);
+    ctx.fillStyle = '#ffffff';
+    drawFittedText(ctx, ['HANDSHAKE'], 256, 126, 196, 41);
+  });
+  make('billboard-prague-party', ctx => {
+    billboardFaceGradient(ctx, '#941565', '#210944');
+    // Confetti and a pair of Prague spires behind the original birthday cake.
+    for (let i = 0; i < 22; i++) {
+      ctx.fillStyle = ['#5fffef', '#ffdd57', '#ff53a1'][i % 3];
+      ctx.fillRect(19 + (i * 61) % 339, i % 2 ? 19 + i % 8 : 174 + i % 9, 6, 8);
+    }
+    ctx.fillStyle = '#210f40';
+    for (const x of [55, 131]) {
+      ctx.beginPath();
+      ctx.moveTo(x - 17, 161);
+      ctx.lineTo(x - 17, 74);
+      ctx.lineTo(x, 28);
+      ctx.lineTo(x + 17, 74);
+      ctx.lineTo(x + 17, 161);
+      ctx.fill();
+    }
+    sticker(ctx, 'pickup-wholecake', 89, 114, 131);
+    ctx.fillStyle = '#ffda54';
+    drawFittedText(ctx, ['PRAGUE'], 258, 74, 185, 55);
+    ctx.fillStyle = '#fffaff';
+    drawFittedText(ctx, ['600 PARTY'], 258, 126, 195, 43);
+  });
+  make('billboard-sacred-stone', ctx => {
+    billboardFaceGradient(ctx, '#103d61', '#041526');
+    ctx.fillStyle = '#ffbf22';
+    ctx.beginPath();
+    ctx.arc(83, 103, 62, 0, Math.PI * 2);
+    ctx.fill();
+    sticker(ctx, 'pickup-sacredstone', 83, 103, 156);
+    ctx.fillStyle = '#fffdf0';
+    drawFittedText(ctx, ['600.wtf'], 253, 88, 199, 70);
+    ctx.fillStyle = '#ffdf56';
+    drawFittedText(ctx, ['600 000 000 000'], 253, 138, 196, 31);
+  });
+  make('billboard-timelock', ctx => {
+    billboardFaceGradient(ctx, '#081d34', '#0a383c');
+    ctx.strokeStyle = '#baffed';
+    ctx.lineWidth = 15;
+    ctx.beginPath();
+    ctx.arc(85, 83, 34, Math.PI, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#ffcf36';
+    ctx.fillRect(33, 82, 103, 78);
+    sticker(ctx, 'rose', 85, 124, 85);
+    ctx.fillStyle = '#87ffdf';
+    drawFittedText(ctx, ['600B'], 247, 83, 169, 78);
+    ctx.fillStyle = '#fffaf4';
+    drawFittedText(ctx, ['TIMELOCK'], 247, 137, 207, 45);
+  });
   return names;
+}
+
+// One opaque sponsor panel, cached at load and projected onto solid concrete.
+export function buildSponsorStrip(store: SpriteStore): void {
+  const {canvas,ctx} = makeCanvas(1440,96);
+  ctx.fillStyle = '#081627';
+  ctx.fillRect(0,0,1440,96);
+  ctx.fillStyle = '#ffba42';
+  ctx.fillRect(0,0,1440,4);
+  ctx.fillStyle = '#79ffcf';
+  ctx.fillRect(0,92,1440,4);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff7e1';
+  ctx.font = 'italic 900 67px "Arial Black", sans-serif';
+  ctx.fillText('600 000 000 000',444,52,578);
+  ctx.fillStyle = '#ffcc74';
+  ctx.font = 'bold 65px "Trebuchet MS", sans-serif';
+  ctx.fillText('forgesworn.dev',1098,49,480);
+  for (const [key,x] of [['badge-billion',100],['badge-anvil',803]] as const) {
+    const mark = store.get(key);
+    if (mark) ctx.drawImage(mark.canvas,x-39,9,78,78);
+  }
+  for (const edge of [0,1396]) {
+    for (let k=0;k<4;k++) {
+      ctx.fillStyle = k<2 ? '#fee074' : '#7cfacc';
+      ctx.fillRect(edge+(k%2)*22,4+k*22,22,22);
+    }
+  }
+  store.set('sign-sponsors', {canvas,w:canvas.width,h:canvas.height});
 }
 
 /** Stamp "600.wtf" onto the petrol can's blank label (if the art loaded). */
@@ -2418,7 +2593,36 @@ export function brandPetrol(store: SpriteStore): void {
 export async function loadSprite(name: string): Promise<SpriteImage | null> {
   const url = ART_URLS[name];
   if (!url) return null;
-  return (isFullBleed(name) ? loadFullBleed(url) : loadTrimmed(url)).catch(() => null);
+  const model = name === 'hero-straight' ? 'hero' : name === 'caveman-straight' ? 'stone-hero' : name;
+  const frames = vehicles[model];
+  if (frames) return loadVehicle(url, frames, revisions[model]).catch(() => null);
+  const image = await (isFullBleed(name) ? loadFullBleed(url) : loadTrimmed(url)).catch(() => null);
+  if (image && name === 'prop-gate') {
+    // Fit the blank blue strip between the tips of the two chevrons.
+    const ctx = image.canvas.getContext('2d')!;
+    ctx.save();
+    ctx.scale(image.w / 660, image.h / 322);
+    ctx.fillStyle = '#051839';
+    ctx.fillRect(255, 27, 142, 42);
+    ctx.fillStyle = '#75f5ff';
+    ctx.fillRect(255, 27, 142, 3);
+    ctx.fillStyle = '#ffdd5e';
+    ctx.fillRect(255, 66, 142, 3);
+    ctx.fillStyle = '#fff8dc';
+    drawFittedText(ctx, ['600.WTF'], 326, 49, 131, 33);
+    ctx.restore();
+  }
+  // A few dozen trees recede to just 15–90 pixels. Pre-filter at load
+  // so highlights on leaves don't shimmer in motion or cost a full blit.
+  if (image && /^(prop-(palm|coconut|cypress|stonepine|fir|maple|blossom|deadtree|villa|terrace|flowers|beachhut))$/.test(name)) {
+    const half = makeCanvas(image.w / 2, image.h / 2);
+    half.ctx.drawImage(image.canvas, 0, 0, half.canvas.width, half.canvas.height);
+    const quarter = makeCanvas(image.w / 4, image.h / 4);
+    quarter.ctx.drawImage(half.canvas, 0, 0, quarter.canvas.width, quarter.canvas.height);
+    image.medium = half.canvas;
+    image.small = quarter.canvas;
+  }
+  return image;
 }
 
 export async function loadSpriteInto(store: SpriteStore, name: string): Promise<boolean> {
