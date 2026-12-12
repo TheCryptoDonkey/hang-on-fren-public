@@ -36,6 +36,7 @@ import { KeyboardDriveState } from './keyboard-drive.js';
 import { createFlick, updateFlick, resetFlick } from './flick.js';
 import { DRIFT_HINT, createBendHold, driftHintText, loadDriftTaught, resetBendHold, saveDriftTaught, shouldShowDriftHint, tickBendHold } from './drifthint.js';
 import { assetUrl } from './asset-url.js';
+import { watchForUpdate } from './game-update.js';
 import { fetchBtcSnapshot, type BtcSnapshot } from './bitcoin.js';
 import { breakFlow, createFlow, flowLabel, flowMultiplier, gainFlow, tickFlow, FLOW_GAINS } from './flow.js';
 import { type DuelResult } from './rival.js';
@@ -3767,6 +3768,7 @@ async function boot(): Promise<void> {
   // sandbox with no service workers.
   if (!NAPPLET && 'serviceWorker' in navigator && !(import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
     navigator.serviceWorker.register(assetUrl('sw.js')).catch(() => undefined);
+    watchForUpdate();
   }
   initMusic(MUSIC_URL);
   // Region beds are NOT buffered here — that would pull ~13MB of music the
