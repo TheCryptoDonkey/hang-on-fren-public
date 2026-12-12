@@ -4,6 +4,7 @@
 // has a code-drawn fallback so the game renders even with no art on disk.
 
 import { assetUrl } from './asset-url.js';
+import { prepareRollers } from './stone-rollers.js';
 import vehicleFrames from './vehicle-frames.json';
 import vehicleRevisions from './vehicle-revisions.json';
 
@@ -62,10 +63,10 @@ async function loadImage(url: string): Promise<HTMLImageElement | null> {
  *  and a per-pixel JS scan — for a 1280×853 horizon that is real main-thread
  *  time, ×15 panoramas, exactly when the game is starting. Draw it straight
  *  onto a canvas and keep every pixel. */
-async function loadFullBleed(url: string): Promise<SpriteImage | null> {
+async function loadFullBleed(url: string, readback = false): Promise<SpriteImage | null> {
   const img = await loadImage(url);
   if (!img) return null;
-  const { canvas, ctx } = makeCanvas(img.width, img.height);
+  const { canvas, ctx } = makeCanvas(img.width, img.height, readback);
   ctx.drawImage(img, 0, 0);
   return { canvas, w: img.width, h: img.height };
 }
@@ -2096,6 +2097,7 @@ export const ART_URLS: Record<string, string> = {
   'hero-wipeout': assetUrl('art/motor-hero-wipeout.webp'),
   // 600B YEARS BC — the prehistoric tour's log car, beasts, pickups and scenery.
   'caveman-straight': assetUrl('art/motor-stone-hero.webp'),
+  'stone-rollers': assetUrl('art/stone-rollers.webp'),
   'caveman-wipeout': assetUrl('art/motor-caveman-wipeout.webp'),
   'finish-line-cavewomen': assetUrl('art/finish-stone.webp'),
   'victory-cavemen': assetUrl('art/victory-cavemen.webp'),
@@ -2596,6 +2598,11 @@ export async function loadSprite(name: string): Promise<SpriteImage | null> {
   const model = name === 'hero-straight' ? 'hero' : name === 'caveman-straight' ? 'stone-hero' : name;
   const frames = vehicles[model];
   if (frames) return loadVehicle(url, frames, revisions[model]).catch(() => null);
+  if (name === 'stone-rollers') {
+    const map = await loadFullBleed(url,true);
+    if (map) prepareRollers(map);
+    return map;
+  }
   const image = await (isFullBleed(name) ? loadFullBleed(url) : loadTrimmed(url)).catch(() => null);
   if (image && name === 'prop-gate') {
     // Fit the blank blue strip between the tips of the two chevrons.

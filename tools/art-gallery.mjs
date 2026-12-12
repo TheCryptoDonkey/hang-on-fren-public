@@ -155,6 +155,7 @@ async function gallery({ files, poses, revision }, art) {
     : ['Straight', 'Half lean', 'Full lean'];
   for (const file of files) {
     const key = file.split('/').at(-1).replace(/\.[^.]+$/, '');
+    if (key === 'stone-rollers') continue; // Packed wheel coordinates, shown on the cart below.
     const item = { file, src: url(file), key, name: words(key) };
     if (file.startsWith('review/') || key.startsWith('motor-')) item.src += '?review=' + revision;
     if (file.startsWith('review/studio/')) {
@@ -210,7 +211,7 @@ async function gallery({ files, poses, revision }, art) {
   const layers = ['badge-billion', 'badge-anvil', 'pickup-sacredstone', 'pickup-wholecake', 'rose', 'prop-gate', 'prop-sign', 'pickup-petrol', 'billboard-rose-art', 'billboard-donkey-cake-art'];
   // Pixel readback for custom paint requires the normal local HTTP preview.
   if (location.protocol !== 'file:') layers.push('hero-straight', 'hero-hair', 'scooter-rival', 'caveman-straight',
-    'hero-wipeout', 'caveman-wipeout');
+    'hero-wipeout', 'caveman-wipeout', 'stone-rollers');
   const composites = new art.SpriteStore();
   await art.loadSpritesInto(composites, undefined, layers.filter(k => files.includes(art.ART_URLS[k]?.slice(3))));
   // Show the actual jointed hair attached to the rider for each bank.
@@ -235,14 +236,16 @@ async function gallery({ files, poses, revision }, art) {
     canvas.width = 896;
     canvas.height = 504;
     const set = key.startsWith('caveman') ? 'caveman' : 'hero';
+    const rolling = key === 'caveman-straight';
     function draw(c,time) {
       const ctx = c.getContext('2d');
       ctx.clearRect(0,0,c.width,c.height);
       const cycle = time%4.8;
       const t = (cycle < 1.85 ? cycle : (cycle-1.85)/2)/1.1;
-      const size = lean ? 477 : set==='hero' ? 268 : 308;
-      art.drawRider(ctx,composites,{set,x:448-lean*90,y:458,size,lean,yaw:0,bob:0,
-        wipeout:lean || t>=1 ? 0 : t,spin:0,speed:1,time});
+      const size = rolling ? 427 : lean ? 477 : set==='hero' ? 268 : 308;
+      art.drawRider(ctx,composites,{set,x:448-lean*90,y:458,size,
+        lean:rolling ? Math.sin(time*.72) : lean,yaw:0,bob:0,
+        travelM:time*1.3,speedMps:1.3,wipeout:rolling || lean || t>=1 ? 0 : t,spin:0,speed:1,time});
     }
     draw(canvas,.49);
     action.push({key,name,canvas,draw,file:art.ART_URLS[key].slice(3)});
@@ -252,8 +255,10 @@ async function gallery({ files, poses, revision }, art) {
     replay('hero-straight',left ? 'DNI · Left turn' : 'DNI · Right turn',side);
     if (left) replay('hero-wipeout','DNI · Wipeout · 1× then ½×');
     else replay('caveman-wipeout','DNI & Monkey · Spin · 1× then ½×');
-    const pass = entries.find(item=>item.key===(left ? 'fren-left-staged' : 'fren-right-staged'));
-    if (pass) action.push({...pass,name:left ? 'Fren · Inside pass' : 'Fren · Outside pass'});
+    if (left) {
+      const pass = entries.find(item=>item.key==='fren-left-staged');
+      if (pass) action.push({...pass,name:'Fren · Inside pass'});
+    } else replay('caveman-straight','DNI & Monkey · Rolling stone');
   }
   if (action.length) {
     const ids = action.map((_,i) => 'action-'+i);

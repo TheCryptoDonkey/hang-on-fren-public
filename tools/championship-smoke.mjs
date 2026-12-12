@@ -282,6 +282,22 @@ async function exerciseSeries() {
 }
 
 async function layouts() {
+  const small = await open(200,160,true);
+  for (let i=0; i<4; ++i) {
+    await fits(small,'#next-tour');
+    await fits(small,'#ride');
+    await small.locator('#next-tour').tap();
+  }
+  await small.locator('#ride').tap();
+  await small.waitForFunction(()=>document.body.dataset.phase==='playing');
+  for (const target of ['#pause-btn','[data-touch-control="left"]','[data-touch-control="right"]']) {
+    await fits(small,target);
+  }
+  await small.locator('#pause-btn').tap();
+  await small.locator('#quit-btn').waitFor();
+  await fits(small,'#quit-btn');
+  await small.close();
+  console.log('Compact player', 200, 160);
   for (const [width,height] of [[320,568],[390,844],[568,320],[844,390],[3840,2160]]) {
     console.log('Layout', width, height);
     const touch = width < 900;

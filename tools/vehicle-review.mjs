@@ -84,6 +84,46 @@ async function shoot(tour, group) {
     assert.equal(result.count, 13*(20*4+3)+9*4);
     assert.deepEqual(result.misses,[]);
     console.log('Checked',result.count,'tyre and roller contact patches in the decoded poses.');
+  } else if (tour === 'stone') {
+    const checks = await p.evaluate(async () => {
+      const { drawRider } = await import('/src/rider.ts');
+      const { store } = window.__hof.state;
+      const map = store.get('stone-rollers').canvas.getContext('2d').getImageData(0,0,256,1296).data;
+      const canvas = document.createElement('canvas');
+      canvas.width = 448;
+      canvas.height = 144;
+      const ctx = canvas.getContext('2d',{willReadFrequently:true});
+      const results = [];
+      for (let pose = 0; pose < 9; pose++) {
+        const lean = pose > 4 ? (4-pose)/4 : pose/4;
+        function frame(travelM,time) {
+          ctx.clearRect(0,0,448,144);
+          drawRider(ctx,store,{x:224,y:140,set:'caveman',size:store.get('caveman-straight').h,
+            lean,travelM,time,spin:0,yaw:0,bob:0,wipeout:0,speedMps:0,speed:0});
+          return new Uint32Array(ctx.getImageData(0,0,448,144).data.buffer);
+        }
+        const start = frame(0,0), held = frame(0,2), moved = frame(.03,3);
+        const turns = [frame(.294*2*Math.PI,4),frame(.266*2*Math.PI,5)];
+        const changed = [0,0,0,0];
+        let drift = 0, outside = 0, wrongPhase = 0;
+        for (let i = 0; i < start.length; i++) {
+          const x = i%448, y = Math.floor(i/448);
+          const u = x>=128 && x<320 ? 0 : map[4*((pose*144+y)*256+x-(x>=320 ? 192 : 0))];
+          if (start[i] !== held[i]) drift++;
+          if (u && start[i] !== turns[u>64 ? 1 : 0][i]) wrongPhase++;
+          if (start[i] === moved[i]) continue;
+          if (!u) outside++;
+          else changed[(u>64 ? 2 : 0) + (x>=320 ? 1 : 0)]++;
+        }
+        results.push({pose,drift,outside,wrongPhase,changed});
+      }
+      return results;
+    });
+    for (const check of checks) {
+      assert.equal(check.drift+check.outside+check.wrongPhase,0,JSON.stringify(check));
+      assert.ok(check.changed.every(count=>count>100),JSON.stringify(check));
+    }
+    console.log('Checked standstill, travel, occlusion and full revolutions on all 36 visible rollers.');
   }
   const save = async (file,d,key,other,lean=0,side=-1) => {
     const data = await p.evaluate(async ({file,d,key,other,lean,side})=>{

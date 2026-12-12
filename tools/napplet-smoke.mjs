@@ -11,6 +11,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
 const poses = JSON.parse(await readFile('src/vehicle-frames.json'));
 const sizes = await Promise.all(Object.keys(poses).map(async key =>
   (await stat('public/art/motor-' + key + '.webp')).size));
+sizes.push((await stat('public/art/stone-rollers.webp')).size);
 const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || undefined});
 const errors = [];
 try {
@@ -47,7 +48,7 @@ try {
   const frame = await game.locator('#ride').elementHandle().then(button => button.ownerFrame());
   assert.equal(await frame.evaluate(() => !!window.__hof),false);
   await frame.waitForFunction(bytes => bytes.every(size => window.packedImages.has(size)), sizes);
-  console.log('Loaded',sizes.length,'vehicle sheets inside the sandbox');
+  console.log('Loaded',sizes.length-1,'vehicle sheets and the roller map inside the sandbox');
   await phase('attract');
   await game.locator('#game').click();
   await phase('title');

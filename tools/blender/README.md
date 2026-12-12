@@ -21,6 +21,8 @@ CPU on machines without Metal. Rendering is an offline step.
 out="$(mktemp -d)"
 blender -b --factory-startup --python-exit-code 1 -P tools/blender/render.py -- "$out" --projects --studio --samples 32
 node tools/blender/pack.mjs "$out"
+blender -b --factory-startup --python-exit-code 1 -P tools/blender/rollers.py -- "$out/rollers.ppm"
+cwebp -lossless -m 6 "$out/rollers.ppm" -o public/art/stone-rollers.webp
 npm test -- src/vehicle-art.test.ts
 ```
 
@@ -52,6 +54,14 @@ values from `src/vehicle-contacts.json` with the same lens as the sprites.
 The cart has a separate orthographic projection. The browser review checks
 both the wheel pixels and the cached shadows at 1,115 contact points.
 
+Rebuild the lossless roller map when the cart mesh, camera or steering
+changes. Blender traces each pose from the same chase camera. The red
+channel holds the axle and position across the tread, green holds the
+angle around it and blue holds the fixed lighting. The last 64 rows hold
+a seamless stone texture. The game turns the texture using distance and
+the two wheel radii. The browser review checks all four wheels in each
+pose at rest, after three centimetres and after one revolution per axle.
+
 ## Review in a browser
 
 For a local preview, build into a separate directory. The optional studio
@@ -78,8 +88,8 @@ or 600B BC. Each column pairs two studio views with a staged pass using
 the game renderer. The 600B BC cart shows DNI and Monkey from the front
 and rear. Choose `/review/#studio-road` to compare the 21 traffic models
 on the road. Select a vehicle to see the full frame.
-Open `/review/#studio-action` to see DNI look into both turns, two staged
-Fren passes and both wipeouts at full speed and half speed. Reduced motion
+Open `/review/#studio-action` to see DNI look into both turns, a staged
+Fren pass, the rolling cart and both wipeouts at full speed and half speed. Reduced motion
 shows stills. The staging script also checks collision and recovery in
 the actual game on both tours.
 Open `/review/#studio-detail` for the cockpit, DNI and Monkey, the police
