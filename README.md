@@ -129,12 +129,17 @@ npm run test:napplet    # conformance checks in headless Chromium
 `vite.napplet.config.ts` selects the shell adapters in `src/napplet/`. The
 playable HTML contains all the graphics, Blender sheets and effects. This
 keeps the large packs out of the host's resource decoder. The napplet
-queues the stereo AAC tracks one at a time and prioritises the active
-stage. It plays the selected track through Web Audio because the public
-frame disables HTML audio. The website still streams music through its
-media elements.
+queues stereo AAC tracks one at a time and prioritises the active stage.
+The first bars of Amalfi, Manchester and Dawn are in the game itself.
+They loop if a download stalls. When the full track arrives, Web Audio
+continues from the current position. Daily shares Amalfi with Grand.
+The public frame disables HTML audio. The website still streams music
+through its media elements.
 The build checks the 10 MiB limit per resource and 32 MiB across all managed
-assets. The shell fetches music from Blossom by SHA-256. Install `ffmpeg`
+assets. The shell fetches music from Blossom by SHA-256. A slow active
+track can retry through the same shell's HTTPS resource service on
+`blossom.napplet.soy`. The game checks that response against the pinned
+SHA-256 before playback. Install `ffmpeg`
 to build music or set `HOF_NAPPLET_MUSIC=none`.
 
 Keep a dedicated `soyli new` project at `../hang-on-fren-napplet` or set
@@ -148,7 +153,11 @@ HOF_NAPPLET_BASE=86054b2e53bb49e347ebcbeb2443bf996281fd6f npm run napplet:releas
 ```
 
 The base reuses the published soundtrack. Omit it for a new project or
-when evaluating fresh audio masters. The existing publisher's `hof-art.mjs`
+when evaluating fresh audio masters. When replacing a starting track,
+cut its matching `public/sfx/opening-<track>.m4a` from the finished AAC
+with `ffmpeg -i <track> -t <seconds> -vn -c:a copy -map_metadata -1 -movflags +faststart <output>`.
+The current cuts run for 7.22, 7.29 and 9.62 seconds respectively.
+The existing publisher's `hof-art.mjs`
 rebuilds the HTML from `game.html.br` and `art.json`. Keep this game
 checkout alongside it or set `HOF_GAME_PROJECT` in the build environment.
 Commit the artwork before syncing. The publisher reads that revision and

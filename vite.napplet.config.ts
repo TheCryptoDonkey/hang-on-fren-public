@@ -169,6 +169,14 @@ function externalAssets(): Plugin {
       const listed: ExternalAsset[] = [];
       const paths = referencedAssets();
       const staticPaths = paths.filter(path => !path.startsWith('music/'));
+      // Exact cuts of the first stereo AAC frames of the three opening
+      // stages. They cover the start line even if the shell is offline.
+      if (MUSIC !== 'none') {
+        for (const path of paths.filter(path => path.startsWith('music/'))) {
+          const opening = 'sfx/opening-' + basename(path);
+          if (existsSync(join(PUBLIC,opening))) staticPaths.push(opening);
+        }
+      }
       const previous = BASE ? previousAssets(BASE) : null;
       const pack = buildPack(staticPaths);
       writeFileSync(join(ASSETS_OUT,'inline.hofpack'),pack);
