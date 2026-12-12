@@ -128,8 +128,11 @@ npm run test:napplet    # conformance checks in headless Chromium
 
 `vite.napplet.config.ts` selects the shell adapters in `src/napplet/`. The
 playable HTML contains all the graphics, Blender sheets and effects. This
-keeps the large packs out of the host's resource decoder. Music loads
-per track as 80 or 96 kbps stereo AAC, using the WAV masters where available.
+keeps the large packs out of the host's resource decoder. The napplet
+queues the stereo AAC tracks one at a time and prioritises the active
+stage. It plays the selected track through Web Audio because the public
+frame disables HTML audio. The website still streams music through its
+media elements.
 The build checks the 10 MiB limit per resource and 32 MiB across all managed
 assets. The shell fetches music from Blossom by SHA-256. Install `ffmpeg`
 to build music or set `HOF_NAPPLET_MUSIC=none`.
@@ -146,7 +149,7 @@ HOF_NAPPLET_BASE=86054b2e53bb49e347ebcbeb2443bf996281fd6f npm run napplet:releas
 
 The base reuses the published soundtrack. Omit it for a new project or
 when evaluating fresh audio masters. The existing publisher's `hof-art.mjs`
-rebuilds the HTML from a small template and `art.json`. Keep this game
+rebuilds the HTML from `game.html.br` and `art.json`. Keep this game
 checkout alongside it or set `HOF_GAME_PROJECT` in the build environment.
 Commit the artwork before syncing. The publisher reads that revision and
 verifies the combined pack against its SHA-256. A standalone project
