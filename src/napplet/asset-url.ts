@@ -2,10 +2,7 @@
 // file in an opaque-origin sandbox. The shell fetches individual music
 // beds via Blossom (NAP-RESOURCE). All artwork and effects are local.
 import manifest from 'virtual:hof-napplet-assets';
-
-interface ShellResource {
-  bytes(url: string): Promise<Blob | Uint8Array | ArrayBuffer>;
-}
+import { readTrack } from './read-track.js';
 
 const PACK_MAGIC = 'HOFP';
 const EXTERNAL_PREFIX = 'napplet-asset:';
@@ -13,17 +10,6 @@ const EXTERNAL_PREFIX = 'napplet-asset:';
 const blobs = new Map<string, Blob>(); // blob: URL -> Blob
 const urls = new Map<string, string>(); // asset path -> blob: URL
 const missing = new Set<string>();
-
-function shellResource(): ShellResource | null {
-  const napplet = (window as { napplet?: { resource?: ShellResource } }).napplet;
-  return typeof napplet?.resource?.bytes === 'function' ? napplet.resource : null;
-}
-
-function fetchByHash(sha256: string): Promise<Blob | Uint8Array | ArrayBuffer> {
-  const resource = shellResource();
-  if (!resource) return Promise.reject(new Error('resource domain unavailable'));
-  return resource.bytes(`blossom:sha256:${sha256}`);
-}
 
 function addAsset(path: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
@@ -70,13 +56,15 @@ export function assetUrl(path: string): string {
   return '';
 }
 
-export async function loadAssetBytes(url: string): Promise<ArrayBuffer> {
+export function openingFor(url: string): Blob | undefined {
+  const key = url.slice(EXTERNAL_PREFIX.length);
+  return blobs.get(urls.get(key.replace(/^music\//, 'sfx/opening-')) ?? '');
+}
+
+export async function loadAssetBytes(url: string, signal?: AbortSignal, https = false): Promise<ArrayBuffer> {
   if (url.startsWith(EXTERNAL_PREFIX)) {
     const entry = manifest.external[url.slice(EXTERNAL_PREFIX.length)];
-    const data = await fetchByHash(entry.sha256);
-    if (data instanceof ArrayBuffer) return data;
-    if (data instanceof Uint8Array) return new Uint8Array(data).buffer;
-    return data.arrayBuffer();
+    return readTrack(entry.sha256, signal, https);
   }
   const blob = blobs.get(url);
   if (!blob) throw new Error('asset not available');

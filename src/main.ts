@@ -3770,6 +3770,7 @@ async function boot(): Promise<void> {
     navigator.serviceWorker.register(assetUrl('sw.js')).catch(() => undefined);
     watchForUpdate();
   }
+  if (NAPPLET) preloadMusic(STAGE_MUSIC[selectedTour][0] ?? MUSIC_URL);
   initMusic(MUSIC_URL);
   // Region beds are NOT buffered here — that would pull ~13MB of music the
   // player may never reach onto the initial load. They're warmed just-in-time
