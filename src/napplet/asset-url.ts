@@ -1,11 +1,6 @@
-// Napplet replacement for ../asset-url.ts. A napplet ships as one small HTML
-// file in an opaque-origin sandbox with no network of its own, so the build
-// publishes the assets as content-addressed external files and the shell
-// fetches them from Blossom (NAP-RESOURCE):
-//
-// - art, pickups and sound effects travel in two packs that boot.ts loads before
-//   the game starts, so assetUrl() can stay synchronous;
-// - music beds are separate files fetched when a track is first created.
+// Napplet replacement for ../asset-url.ts. A napplet ships as one HTML
+// file in an opaque-origin sandbox. The shell fetches individual music
+// beds via Blossom (NAP-RESOURCE). All artwork and effects are local.
 //
 // Blob URLs belong to the napplet's own origin, so Web Audio can route the
 // <audio> elements without tainting the graph.
@@ -39,27 +34,20 @@ function addAsset(path: string, blob: Blob): void {
   urls.set(path, url);
 }
 
-/** Fetch both packs in parallel. Never rejects: without it the game runs
- *  on its code-drawn sprite fallbacks and stays quiet. */
-export async function loadPack(): Promise<void> {
-  const pending = manifest.packs.map(async pack => {
-    try {
-      const bytes = new Uint8Array(await (await fetchByHash(pack.sha256)).arrayBuffer());
-      unpack(bytes,pack.paths);
-    } catch (error) {
-      console.warn('[napplet] asset pack unavailable:', error);
-    }
-  });
-  if (manifest.embedded) {
+// Boot before main evaluates its synchronous assetUrl calls. Modern engines
+// can decode into the buffer directly, avoiding a second 15 MB string.
+export function loadPack(): void {
+  const native = (Uint8Array as typeof Uint8Array & {
+    fromBase64?: (source: string) => Uint8Array<ArrayBuffer>;
+  }).fromBase64;
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (native) {
+    bytes = native(manifest.embedded);
+  } else {
     const binary = atob(manifest.embedded);
-    const bytes = new Uint8Array(binary.length);
+    bytes = new Uint8Array(binary.length);
     for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
-    unpack(bytes);
   }
-  await Promise.all(pending);
-}
-
-function unpack(bytes: Uint8Array<ArrayBuffer>, paths?: string[]): void {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (new TextDecoder().decode(bytes.subarray(0, 4)) !== PACK_MAGIC) throw new Error('not an asset pack');
   const indexLength = view.getUint32(4, true);
@@ -67,7 +55,6 @@ function unpack(bytes: Uint8Array<ArrayBuffer>, paths?: string[]): void {
     Array<{ path: string; mime: string; offset: number; length: number }>;
   const base = 8 + indexLength;
   for (const entry of index) {
-    if (paths && !paths.includes(entry.path)) continue;
     addAsset(entry.path, new Blob([bytes.subarray(base + entry.offset, base + entry.offset + entry.length)], { type: entry.mime }));
   }
 }

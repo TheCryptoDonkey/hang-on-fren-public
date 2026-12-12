@@ -3,16 +3,11 @@
 // need network access, browser storage or the arcade window for napplet
 // versions in src/napplet/.
 //
-// Output:
-// - dist-napplet/index.html: the small single-file napplet.
-// - dist-napplet-assets/: the external files it loads through the shell from
-//   Blossom, by sha256: art.hofpack, vehicles.hofpack and one stereo
-//   AAC file per music bed, plus assets.json listing them. Register these with
-//   the publishing project (tools/napplet-sync.mjs) before publishing.
-//
-// HOF_NAPPLET_MUSIC=none leaves the music out.
-// HOF_NAPPLET_BASE=<published commit> reuses that project's original pack
-// and soundtrack. Only the new artwork needs space in public Git history.
+// The playable HTML includes every sprite and sound effect. The public
+// Chrome host can exhaust the stack decoding multi-megabyte resource
+// responses. Only individual music beds travel via NAP-RESOURCE.
+// HOF_NAPPLET_MUSIC=none leaves the music out. HOF_NAPPLET_BASE=<commit>
+// reuses the original AACs from the publisher's immutable Git inventory.
 import { defineConfig, type Plugin } from 'vite';
 import { nip5aManifest } from '@napplet/vite-plugin';
 import { execFileSync } from 'node:child_process';
@@ -160,14 +155,6 @@ function previousAssets(commit: string) {
   };
 }
 
-function sharedArt(pack: Buffer, paths: string[]): string[] {
-  if (pack.toString('ascii',0,4) !== 'HOFP') throw new Error('Invalid base art pack');
-  const start = 8 + pack.readUInt32LE(4);
-  const entries: {path:string; offset:number; length:number}[] = JSON.parse(pack.toString('utf8',8,start));
-  const files = new Map(entries.map(e => [e.path,pack.subarray(start+e.offset,start+e.offset+e.length)]));
-  return paths.filter(path => files.get(path)?.equals(readFileSync(join(PUBLIC,path))));
-}
-
 function externalAssets(): Plugin {
   return {
     name: 'hof-napplet-assets',
@@ -182,19 +169,8 @@ function externalAssets(): Plugin {
       const paths = referencedAssets();
       const staticPaths = paths.filter(path => !path.startsWith('music/'));
       const previous = BASE ? previousAssets(BASE) : null;
-      const scenery = staticPaths.filter(path => !path.startsWith('art/motor-'));
-      const vehicles = staticPaths.filter(path => path.startsWith('art/motor-'));
-      const art = previous ? previous('art-pack') : buildPack(scenery);
-      const shared = previous ? sharedArt(art,scenery) : undefined;
-      // Keep the two big wipeouts, moving rider and changed scenery inside
-      // the playable HTML when reusing the original 12-track soundtrack.
-      const inline = shared ? staticPaths.filter(path => !shared.includes(path) &&
-        (!path.startsWith('art/motor-') || /-wipeout\.webp$|motor-hero(-hair)?\.webp$/.test(path))) : [];
-      const fleet = buildPack(vehicles.filter(path => !inline.includes(path)));
-      const packs = [
-        { sha256:writeExternal('art-pack','art.hofpack',art,listed), paths:shared },
-        { sha256:writeExternal('vehicles-pack','vehicles.hofpack',fleet,listed) },
-      ];
+      const pack = buildPack(staticPaths);
+      writeFileSync(join(ASSETS_OUT,'inline.hofpack'),pack);
       const external: Record<string, { sha256: string; mime: string }> = {};
       if (MUSIC !== 'none') {
         for (const path of paths.filter(path => path.startsWith('music/'))) {
@@ -208,8 +184,8 @@ function externalAssets(): Plugin {
       if (total > MAX_MANAGED_BYTES) throw new Error(`Napplet assets exceed the 32 MiB soyLI limit by ${total - MAX_MANAGED_BYTES} bytes`);
       writeFileSync(join(ASSETS_OUT, 'assets.json'), `${JSON.stringify(listed, null, 2)}\n`);
       this.info(`${listed.length} external assets, ${(total / 1048576).toFixed(1)} MiB, in dist-napplet-assets/ (music: ${MUSIC})`);
-      const embedded = inline.length ? buildPack(inline).toString('base64') : undefined;
-      return `export default ${JSON.stringify({ packs, external, embedded })};`;
+      const embedded = pack.toString('base64');
+      return `export default ${JSON.stringify({ external, embedded })};`;
     },
   };
 }
@@ -262,6 +238,8 @@ export default defineConfig({
     outDir: 'dist-napplet',
     emptyOutDir: true,
     target: 'es2022',
+    // The standalone HTML includes base64 artwork. Keep the host ceiling.
+    chunkSizeWarningLimit: 25 * 1024,
     sourcemap: false,
     // Vite's module-preload polyfill calls fetch; one inlined entry needs no
     // preload graph.

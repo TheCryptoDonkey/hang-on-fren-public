@@ -8,11 +8,9 @@
 // The project defaults to $HOF_NAPPLET_PROJECT, then ../hang-on-fren-napplet.
 //
 // The project is a separate Git repository made with `soyli new`: soyLI
-// publishes the project's whole Git tree, which must stay small, so it holds
-// only the built index.html and the external assets. This script copies the
-// HTML, registers each file in dist-napplet-assets/ as an external soyLI asset
-// (replacing ones whose bytes changed and removing ones no longer built) and
-// points napplet.json at the single-file entry, then with --check runs
+// publishes the project's whole Git tree. The production project rebuilds
+// the inline images from a pinned game revision. Standalone projects get
+// the complete HTML. Both register the music beds. With --check this runs
 // `soyli check` there. It never commits or publishes; review, then
 // `soyli checkpoint` and `soyli publish` in the project.
 import { execFileSync } from 'node:child_process';
@@ -38,10 +36,24 @@ if (!existsSync(BUILD_HTML) || !existsSync(join(ASSETS_DIR, 'assets.json'))) {
 const soyli = (...args) => execFileSync(SOYLI, args, { cwd: project, stdio: ['ignore', 'inherit', 'inherit'] });
 
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
-config.entry = 'index.html';
+const template = existsSync(join(project,'hof-art.mjs'));
+config.entry = template ? 'dist/index.html' : 'index.html';
 config.requires = [...new Set([...(config.requires ?? []), 'resource'])];
+const html = readFileSync(BUILD_HTML, 'utf8');
+if (Buffer.byteLength(html) > 25 * 1024 * 1024) throw new Error('Napplet HTML exceeds 25 MiB');
+if (template) {
+  const pack = readFileSync(join(ASSETS_DIR,'inline.hofpack'));
+  const encoded = pack.toString('base64');
+  const slot = '__HOF_INLINE_ART__';
+  const source = html.replace(encoded,slot);
+  if (source === html || source.split(slot).length !== 2) throw new Error('Cannot isolate the inline art');
+  const revision = execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim();
+  const files = JSON.parse(pack.subarray(8,8+pack.readUInt32LE(4)).toString());
+  const art = {revision, sha256:createHash('sha256').update(pack).digest('hex'), files};
+  writeFileSync(join(project,'art.json'),JSON.stringify(art)+'\n');
+  writeFileSync(join(project,'index.html'),source);
+} else copyFileSync(BUILD_HTML, join(project,'index.html'));
 writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
-copyFileSync(BUILD_HTML, join(project, 'index.html'));
 
 const built = JSON.parse(readFileSync(join(ASSETS_DIR, 'assets.json'), 'utf8'));
 const registryPath = join(project, 'napplet.assets.json');
@@ -69,14 +81,14 @@ for (const asset of built) {
 }
 
 const active = JSON.parse(readFileSync(registryPath, 'utf8')).assets;
-const html = readFileSync(BUILD_HTML, 'utf8');
 if (!built.every(next => active.some(a => a.id === next.id && a.hash === next.sha256))) {
   throw new Error('The soyLI asset registry does not match the build');
 }
 const assetsDir = join(project, 'assets');
 if (existsSync(assetsDir) && lstatSync(assetsDir).isDirectory()) {
   for (const old of committedAssets()) {
-    if (old.storage !== 'external' || !wanted.has(old.id) || !/^[a-f0-9]{64}$/.test(old.hash)) continue;
+    const inlined = template && ['art-pack','vehicles-pack'].includes(old.id);
+    if (old.storage !== 'external' || !(inlined || wanted.has(old.id)) || !/^[a-f0-9]{64}$/.test(old.hash)) continue;
     if (!['bin','mp4'].some(ext => old.path === 'assets/' + old.hash + '.' + ext)) continue;
     if (active.some(a => a.hash === old.hash || a.path === old.path) ||
         html.includes(old.hash) || JSON.stringify(config).includes(old.hash)) continue;
@@ -94,5 +106,6 @@ if (existsSync(assetsDir) && lstatSync(assetsDir).isDirectory()) {
 
 const total = built.reduce((sum, asset) => sum + asset.bytes, 0);
 console.log(`Synced index.html and ${built.length} external assets (${(total / 1048576).toFixed(1)} MiB) into ${project}.`);
+if (template) soyli('build');
 if (check) soyli('check');
 console.log(`Next, in ${project}: ${check ? '' : 'soyli check, '}soyli dev to try it, then soyli checkpoint "…" and soyli publish.`);

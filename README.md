@@ -127,11 +127,11 @@ npm run test:napplet    # conformance checks in headless Chromium
 ```
 
 `vite.napplet.config.ts` selects the shell adapters in `src/napplet/`. The
-HTML loads two external packs before the title screen. One holds scenery,
-interface art and effects. The other holds the Blender sheets. Music loads
+playable HTML contains all the graphics, Blender sheets and effects. This
+keeps the large packs out of the host's resource decoder. Music loads
 per track as 80 or 96 kbps stereo AAC, using the WAV masters where available.
 The build checks the 10 MiB limit per resource and 32 MiB across all managed
-assets. The shell fetches assets from Blossom by SHA-256. Install `ffmpeg`
+assets. The shell fetches music from Blossom by SHA-256. Install `ffmpeg`
 to build music or set `HOF_NAPPLET_MUSIC=none`.
 
 Keep a dedicated `soyli new` project at `../hang-on-fren-napplet` or set
@@ -144,13 +144,17 @@ repository. The commit belongs to the separate napplet project.
 HOF_NAPPLET_BASE=86054b2e53bb49e347ebcbeb2443bf996281fd6f npm run napplet:release
 ```
 
-This reuses the published soundtrack and art pack to stay within the
-40 MiB public Git history limit. The build checks each hash, loads only
-byte-identical assets from the original art pack, and embeds updated
-scenery and selected rider sheets in the HTML. Omit the base for a new
-project or when evaluating fresh audio masters. A new checkpoint adds
-the full size of any new blobs to the history budget, even if it replaces
-previous files. Check that budget before planning further releases.
+The base reuses the published soundtrack. Omit it for a new project or
+when evaluating fresh audio masters. The existing publisher's `hof-art.mjs`
+rebuilds the HTML from a small template and `art.json`. Keep this game
+checkout alongside it or set `HOF_GAME_PROJECT` in the build environment.
+Commit the artwork before syncing. The publisher reads that revision and
+verifies the combined pack against its SHA-256. A standalone project
+receives the complete HTML directly.
+
+Check the 25 MiB HTML limit and the two separate 40 MiB budgets before
+releasing. The current source includes the built HTML, cover and music.
+Public Git history counts each unique blob in the commit ancestry.
 
 In the napplet project, use `soyli dev` to test. When ready to publish, run
 `soyli checkpoint "…"`, `soyli publish --dry-run` and `soyli publish`. Preserve the project's
