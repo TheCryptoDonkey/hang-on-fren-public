@@ -16,7 +16,8 @@
 // `soyli check` there. It never commits or publishes; review, then
 // `soyli checkpoint` and `soyli publish` in the project.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -47,6 +48,16 @@ const registryPath = join(project, 'napplet.assets.json');
 const registered = existsSync(registryPath) ? JSON.parse(readFileSync(registryPath, 'utf8')).assets : [];
 const wanted = new Map(built.map(asset => [asset.id, asset]));
 
+// soyli assets remove unregisters a resource but leaves its bytes in the
+// source tree. One prior soundtrack takes the project over the 40 MiB
+// source limit. Only retire exact committed copies of replaced game assets.
+function committedAssets() {
+  try {
+    return JSON.parse(execFileSync('git', ['show', 'HEAD:napplet.assets.json'],
+      {cwd:project, encoding:'utf8', stdio:['ignore','pipe','ignore']})).assets;
+  } catch { return []; } // A new project has no previous release.
+}
+
 for (const asset of registered) {
   const next = wanted.get(asset.id);
   if (!next || next.sha256 !== asset.hash) soyli('assets', 'remove', asset.id);
@@ -55,6 +66,30 @@ const current = new Map(registered.map(asset => [asset.id, asset.hash]));
 for (const asset of built) {
   if (current.get(asset.id) === asset.sha256) continue;
   soyli('assets', 'add', join(ASSETS_DIR, asset.file), asset.id, '--storage', 'external', '--license', config.license ?? 'MIT');
+}
+
+const active = JSON.parse(readFileSync(registryPath, 'utf8')).assets;
+const html = readFileSync(BUILD_HTML, 'utf8');
+if (!built.every(next => active.some(a => a.id === next.id && a.hash === next.sha256))) {
+  throw new Error('The soyLI asset registry does not match the build');
+}
+const assetsDir = join(project, 'assets');
+if (existsSync(assetsDir) && lstatSync(assetsDir).isDirectory()) {
+  for (const old of committedAssets()) {
+    if (old.storage !== 'external' || !wanted.has(old.id) || !/^[a-f0-9]{64}$/.test(old.hash)) continue;
+    if (!['bin','mp4'].some(ext => old.path === 'assets/' + old.hash + '.' + ext)) continue;
+    if (active.some(a => a.hash === old.hash || a.path === old.path) ||
+        html.includes(old.hash) || JSON.stringify(config).includes(old.hash)) continue;
+    const file = join(project,old.path);
+    if (!existsSync(file) || !lstatSync(file).isFile()) continue;
+    if (createHash('sha256').update(readFileSync(file)).digest('hex') !== old.hash) continue;
+    try {
+      execFileSync('git', ['ls-files','--error-unmatch','--',old.path], {cwd:project,stdio:'ignore'});
+      execFileSync('git', ['diff','--quiet','HEAD','--',old.path], {cwd:project,stdio:'ignore'});
+    } catch { continue; }
+    unlinkSync(file);
+    console.log('Retired previous committed copy of',old.id);
+  }
 }
 
 const total = built.reduce((sum, asset) => sum + asset.bytes, 0);
