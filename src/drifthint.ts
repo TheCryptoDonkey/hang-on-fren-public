@@ -75,9 +75,8 @@ export interface DriftHintContext {
   /** The prompt already showed in this run. */
   shownThisRun: boolean;
   runTime: number;
-  /** Seconds left of the rival intro card and of the rival result card. */
+  /** Seconds left on the intro or checkpoint card. */
   rivalIntro: number;
-  rivalResultTime: number;
   /** Any popup or banner is up, or a wipeout is in progress. */
   busy: boolean;
   /** Sliding now, so the rider plainly knows. */
@@ -88,7 +87,7 @@ export interface DriftHintContext {
 export function shouldShowDriftHint(c: DriftHintContext): boolean {
   if (c.taught || c.shownThisRun || c.busy || c.drifting) return false;
   if (c.runTime < DRIFT_HINT.minRunTime) return false;
-  if (c.rivalIntro > 0 || c.rivalResultTime > 0) return false;
+  if (c.rivalIntro > 0) return false;
   return c.bend.time >= DRIFT_HINT.bendHold;
 }
 

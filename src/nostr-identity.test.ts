@@ -319,3 +319,23 @@ describe('owner removal of saved runs', () => {
     expect(recovery.pendingPersonalScores()).toEqual([receipt]);
   });
 });
+
+it('retains separate boards on legacy servers and pins daily UTC on retry', async () => {
+  const key = generateSecretKey();
+  const auth = await select(async template => finalizeEvent(template, key), key);
+  const daily = { ...options, tour: 'daily' as const };
+  expect(await auth.submitScore(summary, daily)).toBeNull();
+  expect(await auth.submitScore(summary, { ...options, tour:'world', runId:'world-run' })).toBeNull();
+  expect(postCount()).toBe(0);
+  const recovery = await import('./score-recovery.js');
+  expect(recovery.pendingPersonalScores()).toHaveLength(2);
+  vi.mocked(fetch).mockImplementation(async (_url, init) => {
+    if (init?.method === 'POST') {
+      expect(JSON.parse(String(init.body))).toMatchObject({ tour:'daily', level:1, started_at:daily.startedAt, finished_at:daily.finishedAt });
+      return Response.json({ok:true,published:{ok:1,total:1}});
+    }
+    return Response.json({board_version:2}, {headers:{date:new Date(Date.now()+90000).toUTCString()}});
+  });
+  expect((await auth.retryPersonalScore(recovery.pendingPersonalScores()[0]))?.status).toBe('published');
+  expect(postCount()).toBe(1);
+});

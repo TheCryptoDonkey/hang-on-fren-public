@@ -31,7 +31,7 @@ import {
   validateEventTimestamp,
   validateEventUrlTag,
 } from 'nostr-tools/nip98';
-import { buildScoreEvent, scoreLevelKey, GAME_ID, GAME_PUBKEY, SCORE_KIND, type RunSummary } from '../src/scoring.js';
+import { buildScoreEvent, scoreLevelKey, scoreDay, GAME_ID, GAME_PUBKEY, SCORE_KIND, type RunSummary } from '../src/scoring.js';
 import { DEFAULT_WRITE_RELAYS } from '../src/relays.js';
 import { parseClaim, cleanPlayerName, MAX_DISTANCE_M, MAX_SPEED_M_PER_S, type ClaimInput } from './claim-rules.js';
 import { seedHistoricBestScores } from './historic-scores.js';
@@ -105,7 +105,7 @@ async function publishGameProfile(): Promise<void> {
         about: 'Riviera Vespa arcade racer — ten regions, one finish line. Grab the roses, sink the beers (carefully), mind the fly agaric. Scores land on gamestr as kind-30762, signed by this key. Ride at ' + SITE_URL,
         website: SITE_URL,
         picture: `${SITE_URL.replace(/\/$/, '')}/icons/icon-512.png`,
-        banner: `${SITE_URL.replace(/\/$/, '')}/art/title-art-orig.png`,
+        banner: `${SITE_URL.replace(/\/$/, '')}/art/title-art-orig.webp`,
         bot: true,
       }),
       tags: [],
@@ -129,6 +129,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       service: 'hang-on-fren-claim',
       game: GAME_ID,
       score_kind: SCORE_KIND,
+      board_version: 2,
       signer_configured: Boolean(gameSecret),
       publish_enabled: PUBLISH_ENABLED,
       game_pubkey: gamePubkey,
@@ -204,7 +205,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   // event, and a delayed lower run cannot race a newer per-level best score.
   await withClaimLock(async () => {
     const key = `${auth.pubkey}:${claim.run_id}`;
-    const bestKey = `${auth.pubkey}:${scoreLevelKey(claim.tour, claim.level)}`;
+    const bestKey = `${auth.pubkey}:${scoreLevelKey(claim.tour, claim.level, claim.started_at)}`;
     let stored = claims.get(key);
     if (stored && canonicalClaim(stored.claim) !== canonicalClaim(claim)) {
       sendJson(res, 409, { ok: false, error: 'run_conflict' }, req);
@@ -236,6 +237,12 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       if (!stored.event) {
         // Older history recorded only an ID. Never invent another event for it.
         sendJson(res, 409, { ok: false, error: 'recovery_event_missing' }, req);
+        return;
+      }
+      if (isLegacyWorld(stored)) {
+        // A retry must never re-publish into the Grand Tour address. The
+        // reconciler can move a legacy best to the independent World board.
+        sendJson(res, 409, { ok: false, error: 'recovery_legacy_address' }, req);
         return;
       }
       const published = await publishSignedScore(stored.event);
@@ -280,6 +287,7 @@ function buildGameSignedScore(claim: ClaimInput, playerPubkey: string): ReturnTy
     playerMode: claim.player_mode === 'nostr' ? 'nostr' : 'guest',
     level: claim.level,
     tour: claim.tour,
+    startedAt: claim.started_at,
     siteUrl: SITE_URL,
     btcBlock: claim.btc_block,
     btcUsdCents: claim.btc_usd_cents,
@@ -398,6 +406,8 @@ function canonicalClaim(claim: ClaimInput): string {
     roses: claim.roses, overtakes: claim.overtakes, crashes: claim.crashes,
     top_speed_kph: claim.top_speed_kph, drifts: claim.drifts ?? 0,
     level: claim.level, ended_by: claim.ended_by, tour: claim.tour ?? 'grand',
+    // Shifting a daily across UTC midnight changes the course and board.
+    day: claim.tour === 'daily' ? scoreDay(claim.started_at) : undefined,
     player_name: cleanPlayerName(claim.player_name),
     player_mode: claim.player_mode === 'nostr' ? 'nostr' : 'guest',
     btc_block: claim.btc_block, btc_usd_cents: claim.btc_usd_cents,
@@ -408,11 +418,16 @@ async function appendClaim(stored: StoredClaim): Promise<void> {
   await mkdir(dirname(CLAIM_LOG), { recursive: true });
   const file = await open(CLAIM_LOG, 'a', 0o600);
   try {
-    // Retain the timestamp-based disk key for compatibility with API rollback.
+    // Preserve the original timestamp-based journal format.
     const key = `${stored.pubkey}:${stored.run_id}:${stored.claim.started_at}:${stored.claim.finished_at}`;
     await file.writeFile(`${JSON.stringify({ ...stored, key })}\n`, { encoding: 'utf8' });
     await file.sync();
   } finally { await file.close(); }
+}
+
+function isLegacyWorld(row: StoredClaim): boolean {
+  return row.claim?.tour === 'world' && (!row.event ||
+    row.event.tags.find(t => t[0] === 'd')?.[1] === `${GAME_ID}:${row.pubkey}:${row.claim.level}`);
 }
 
 async function loadClaims(): Promise<{
@@ -431,7 +446,8 @@ async function loadClaims(): Promise<{
     if (!line.trim()) continue;
     // A corrupt durable index must not silently permit another acceptance.
     const parsed = JSON.parse(line) as StoredClaim;
-    const validClaim = parseClaim(parsed.claim, Math.max(Date.now(), parsed.claim?.finished_at ?? 0));
+    const legacyWorld = isLegacyWorld(parsed);
+    const validClaim = parseClaim(parsed.claim, Math.max(Date.now(), parsed.claim?.finished_at ?? 0), legacyWorld);
     if (!/^[0-9a-f]{64}$/.test(parsed.pubkey) || !validClaim.ok ||
         parsed.run_id !== validClaim.claim.run_id || !/^[0-9a-f]{64}$/.test(parsed.score_event_id) ||
         !isPublished(parsed.published) || !Number.isFinite(Date.parse(parsed.accepted_at)) ||
@@ -439,18 +455,27 @@ async function loadClaims(): Promise<{
       throw new Error('invalid_claim_history');
     }
     const claim = validClaim.claim;
+    const board = scoreLevelKey(claim.tour, claim.level, claim.started_at);
+    const address = `${GAME_ID}:${parsed.pubkey}:${legacyWorld ? claim.level : board}`;
+    const tag = (key: string) => parsed.event?.tags.find(t => t[0] === key)?.[1];
     if (parsed.event && (!verifyEvent(parsed.event) || parsed.event.id !== parsed.score_event_id ||
         parsed.event.pubkey !== gamePubkey || parsed.event.kind !== SCORE_KIND ||
-        !parsed.event.tags.some(tag => tag[0] === 'p' && tag[1] === parsed.pubkey) ||
-        !parsed.event.tags.some(tag => tag[0] === 'run_id' && tag[1] === claim.run_id) ||
-        !parsed.event.tags.some(tag => tag[0] === 'score' && tag[1] === String(claim.score)) ||
-        !parsed.event.tags.some(tag => tag[0] === 'd' && tag[1] === `${GAME_ID}:${parsed.pubkey}:${scoreLevelKey(claim.tour, claim.level)}`))) {
+        tag('p') !== parsed.pubkey || tag('run_id') !== claim.run_id ||
+        tag('score') !== String(claim.score) || tag('d') !== address ||
+        (tag('tour') ?? 'grand') !== (claim.tour ?? 'grand') ||
+        (claim.tour === 'daily' && tag('day') !== scoreDay(claim.started_at)))) {
       throw new Error('invalid_claim_history_event');
     }
     const key = `${parsed.pubkey}:${claim.run_id}`;
-    const bestKey = `${parsed.pubkey}:${scoreLevelKey(claim.tour, claim.level)}`;
-    best.set(bestKey, Math.max(best.get(bestKey) ?? 0, claim.score));
-    times.set(bestKey, Math.max(times.get(bestKey) ?? 0,
+    const bestKey = `${parsed.pubkey}:${board}`;
+    // A pre-split World score may have been held back by a higher Grand
+    // score. Only a confirmed World best should block a new World run.
+    if (!legacyWorld || parsed.published.ok > 0) {
+      best.set(bestKey, Math.max(best.get(bestKey) ?? 0, claim.score));
+    }
+    // Timestamps follow the physical relay address even for old World runs.
+    const timeKey = legacyWorld ? `${parsed.pubkey}:${claim.level}` : bestKey;
+    times.set(timeKey, Math.max(times.get(timeKey) ?? 0,
       parsed.event?.created_at ?? Math.floor(Date.parse(parsed.accepted_at) / 1000)));
     const prior = map.get(key);
     // Legacy logs may have several clock-offset keys for the same run. Preserve

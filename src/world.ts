@@ -6,12 +6,15 @@
 // Entities live at looping track-z positions, reasoned about via a *signed*
 // forward distance in (-length/2, length/2]: positive ahead, negative behind.
 
-import { ROAD, RIDER_FWD } from './road.js';
-import type { Player, Track } from './road.js';
-import { getActiveTour, resolveScenerySprite, rosterAt, sceneryKitAt } from './stages.js';
-import { sceneryHitHalfWidth, spriteWorldWidth } from './geometry.js';
-import { clamp, makeRng, randRange, pick, wrap } from './util.js';
-import { createRivalProgress, rivalGapM, updateRival, type RivalProgress } from './rival.js';
+import { findSegment, PLAYER_BASE_TOP_SPEED, ROAD, RIDER_FWD, UNITS_PER_M } from './road.js';
+import type { Player, Track, Segment } from './road.js';
+import { getActiveTour, resolveScenerySprite, rosterAt, sceneryKitAt, terrainAt, STAGE_M } from './stages.js';
+import { sceneryHitHalfWidth, sceneryOffset, spriteWorldWidth } from './geometry.js';
+import { approach, clamp, makeRng, randRange, pick, wrap } from './util.js';
+import {
+  chooseRivalLine, createRivalProgress, DUELS, resolveRivalResult, rivalGapM, rivalOffset,
+  RIVAL_EDGE, RIVAL_STEER_RATE, updateRival, type DuelResult, type PassingSpace, type RivalProgress,
+} from './rival.js';
 
 // Pickups are no longer a random spatial pool — main.ts schedules them on the
 // CLOCK (a can every 21s, a rose every 42s, an emergency can just before time
@@ -70,6 +73,7 @@ const SCENERY_HIT_AHEAD = ROAD.segmentLength * 0.28;
 const SCENERY_HIT_BEHIND = ROAD.segmentLength * 0.25;
 
 const LANE_OFFSETS = [-0.6, 0, 0.6];
+const WEAVE_RADIANS_PER_M = .02;
 
 export type PickupKind =
   | 'petrol'
@@ -110,17 +114,18 @@ export interface Car {
   offset: number;
   driftPhase: number;
   driftAmp: number;
+  /** Distance driven since spawn, for wheels, footsteps and lane positioning. */
+  travelM?: number;
+  cruise?: number;
+  brake?: number;
   speed: number;
   sprite: string;
   prevFwd: number;
   /** Signed lateral separation last frame, used to test only the visible z-overlap window. */
   prevLateral: number;
   role: 'traffic' | 'rival';
-  /** Present only on the persistent opening-tour rival. */
+  /** Present only on the championship opponent. */
   rival?: RivalProgress;
-  /** Stable top speed and track origin — never inherit the player's turbo. */
-  rivalMaxSpeedMps?: number;
-  rivalOriginZ?: number;
 }
 
 /**
@@ -163,6 +168,9 @@ export interface WorldMods {
 export interface World {
   pickups: Pickup[];
   traffic: Car[];
+  /** Daily traffic follows a seeded timetable, independent of player inputs. */
+  dailyTraffic: boolean;
+  rivalResults: DuelResult[];
   markers: Marker[];
   /** Road-surface hazards (the prehistoric potholes); empty on the road tours. */
   hazards: Hazard[];
@@ -189,6 +197,7 @@ export type WorldEvent =
   | { type: 'overtake'; side: number; closing: number }
   | { type: 'nearMiss'; side: number; closeness: number }
   | { type: 'rivalPass' }
+  | { type: 'rivalCounter' }
   | { type: 'crash'; sprite: string };
 
 /** Signed forward distance from player to `z` in (-len/2, len/2]. */
@@ -196,6 +205,16 @@ export function signedForward(z: number, playerZ: number, length: number): numbe
   let d = wrap(z - playerZ, length);
   if (d > length / 2) d -= length;
   return d;
+}
+
+// Reserve the full span under structures and the approaches to timing arches.
+// A trunk removed from view must also disappear from collision.
+export function sceneryBlocked(seg: Segment, markers: readonly Marker[], length: number): boolean {
+  if (seg.overhead) return true;
+  for (const m of markers) {
+    if (Math.abs(signedForward(m.z, seg.p1.world.z, length)) < 15 * UNITS_PER_M) return true;
+  }
+  return false;
 }
 
 interface Ramp {
@@ -235,7 +254,7 @@ function regularCarCount(world: World): number {
 
 function carNear(world: World, z: number, offset: number, track: Track): boolean {
   for (const car of world.traffic) {
-    if (Math.abs(signedForward(car.z, z, track.length)) < CLEAR_Z && Math.abs(car.offset - offset) < 0.6) {
+    if (Math.abs(signedForward(car.z, z, track.length)) < CLEAR_Z && Math.abs(lanePosition(car) - offset) < 0.6) {
       return true;
     }
   }
@@ -305,7 +324,7 @@ export function addPickupTrail(world: World, player: Player, track: Track, kind:
     for (const car of world.traffic) {
       const at = wrap(car.z + car.speed * eta, track.length);
       const d = signedForward(at, z0, track.length);
-      if (d > -seg * 3 && d < span + seg * 3 && Math.abs(car.offset - lane) < 0.5) {
+      if (d > -seg * 3 && d < span + seg * 3 && Math.abs(lanePosition(car, Math.abs(car.speed) * eta / UNITS_PER_M) - lane) < 0.5) {
         score += car.speed < 0 ? 4 : 1.5; // an oncoming beast is the thing being dodged
       }
     }
@@ -359,7 +378,7 @@ export function addHazard(world: World, player: Player, track: Track): void {
  * is crossed. 100 world units ≈ 1 metre (see the odometer).
  */
 export function addMarker(world: World, player: Player, track: Track, sprite: string, aheadM: number, kind: Marker['kind']): void {
-  world.markers.push({ z: wrap(player.z + aheadM * 100, track.length), sprite, kind });
+  world.markers.push({ z: wrap(player.z + RIDER_FWD + aheadM * UNITS_PER_M, track.length), sprite, kind });
 }
 
 // The prehistoric roster's movement: dinosaurs CHARGE AT the rider (negative =
@@ -377,7 +396,17 @@ function spawnCarAhead(world: World, player: Player, track: Track): Car {
   const ramp = difficulty(world.odometerM);
   const ahead = randRange(world.rng, ROAD.drawDistance * ROAD.segmentLength * 0.4, ROAD.drawDistance * ROAD.segmentLength * 0.95);
   const jitter = randRange(world.rng, -0.35, 0.35) * ramp.trafficGap;
-  const z = wrap(player.z + ahead + jitter, track.length);
+  // Stagger the opening field, leaving the launch straight for Fren and
+  // the middle lane clear as the first rose approaches.
+  const opening = getActiveTour() === 'grand' && world.odometerM < 200;
+  const grid = (350 + world.traffic.length * 66) * UNITS_PER_M;
+  let z = wrap(player.z + (opening ? grid : ahead) + jitter, track.length);
+  // Recycling happens relative to the camera. An opponent well up the road
+  // still needs room to react when a new car joins their part of the field.
+  const rival = getRival(world);
+  if (rival && Math.abs(signedForward(z, rival.z, track.length)) < 40 * UNITS_PER_M) {
+    z = wrap(rival.z + 40 * UNITS_PER_M, track.length);
+  }
   const lane = pick(world.rng, LANE_OFFSETS);
   const sprite = pick(world.rng, rosterAt(world.odometerM));
   const beast = BEAST_SPEED[sprite];
@@ -389,8 +418,9 @@ function spawnCarAhead(world: World, player: Player, track: Track): Car {
     // rather than sliding continuously from the machine it replaced.
     id: world.nextCarId++,
     z,
-    offset: lane,
+    offset: opening ? (world.traffic.length % 2 ? -0.6 : 0.6) : lane,
     driftPhase: world.rng() * Math.PI * 2,
+    travelM: 0, cruise: undefined, brake: 0,
     // Gentle, mostly lane-holding weave — a slow lane-change feel, not a swerve
     // into you. Most cars barely drift; a few wander a little. A sprinting
     // raptor weaves a touch harder (it hunts, it doesn't queue) — but every
@@ -406,24 +436,95 @@ function spawnCarAhead(world: World, player: Player, track: Track): Car {
   };
 }
 
-function spawnRival(world: World, player: Player, track: Track): Car {
-  const maxSpeedMps = player.maxSpeed / 100;
-  const progress = createRivalProgress(maxSpeedMps);
-  const z = wrap(player.z + progress.distanceM * 100, track.length);
+/** A car weaves with its own progress, including while the rider is stopped.
+ * Drawing, collision, drafting and audio all use the same centreline. */
+export function lanePosition(car: Car, aheadM = 0): number {
+  if (car.rival) {
+    const heading = car.rival.lateralSpeed / Math.max(10, car.speed / UNITS_PER_M);
+    return clamp(car.offset + heading * aheadM, -RIVAL_EDGE, RIVAL_EDGE);
+  }
+  const phase = car.driftPhase + ((car.travelM ?? 0) + aheadM) * WEAVE_RADIANS_PER_M;
+  return clamp(car.offset + Math.sin(phase) * car.driftAmp, -.85, .85);
+}
+
+/** Look through the corner, brake into it and accelerate out. Cruise speed
+ * belongs to this driver. A slower vehicle in the same lane keeps its space. */
+function driveTraffic(car: Car, world: World, track: Track, dt: number): void {
+  const cruise = car.cruise ??= car.speed;
+  if (cruise <= 0) return;
+  const bend = Math.max(Math.abs(findSegment(track, car.z).curve),
+    Math.abs(findSegment(track, wrap(car.z + .7 * car.speed, track.length)).curve));
+  const heavy = car.sprite === 'car-bus' || car.sprite === 'car-plough' || car.sprite === 'car-firetruck';
+  const grip = car.sprite === 'car-formula' ? .09 : heavy ? .23 : .155;
+  let target = cruise * (1 - grip * clamp((bend - 2) / 8, 0, 1));
+  // The daily grid already has staggered gaps and synchronised lane speeds.
+  if (!world.dailyTraffic) {
+    for (const other of world.traffic) {
+      if (other === car) continue;
+      const separation = other.rival ? lanePosition(other) - lanePosition(car) : other.offset - car.offset;
+      if (Math.abs(separation) > .34) continue;
+      const gap = signedForward(other.z, car.z, track.length) / UNITS_PER_M;
+      if (gap <= 0 || gap >= 70) continue;
+      const headway = 10 + .25 * car.speed / UNITS_PER_M;
+      target = Math.min(target, Math.max(0, other.speed + (gap - headway) * UNITS_PER_M * .78));
+    }
+  }
+  const delta = target - car.speed;
+  const decel = (heavy ? 7 : 10) * UNITS_PER_M;
+  car.speed += clamp(delta, -decel * dt, (heavy ? 3 : 5) * UNITS_PER_M * dt);
+  const demand = clamp(-delta / (decel * .33), 0, 1);
+  const brake = car.brake ?? 0;
+  car.brake = brake + (demand - brake) * Math.min(1, dt * 12);
+}
+
+// A single field drives the whole Daily Fren. No RNG is consumed during the
+// race: even a collision leaves the other entrant on their original schedule.
+// Lane speeds differ slightly, preserving spacing within each lane.
+function dailyField(world: World, player: Player, track: Track, seed: number): void {
+  const rng = makeRng(seed);
+  const roster = rosterAt(0);
+  for (let m = 190; m < STAGE_M; m += randRange(rng, 54, 90)) {
+    const offset = pick(rng, LANE_OFFSETS);
+    const z = wrap(player.z + m * UNITS_PER_M, track.length);
+    world.traffic.push({
+      id: world.nextCarId++, z, offset, driftPhase: 0, driftAmp: 0,
+      speed: PLAYER_BASE_TOP_SPEED * (0.6 + offset * 0.01), sprite: pick(rng, roster),
+      prevFwd: signedForward(z, player.z, track.length), prevLateral: Infinity, role: 'traffic',
+    });
+  }
+}
+
+function spawnRival(world: World, player: Player, track: Track, elapsedS = 0): Car {
+  const duel = DUELS[world.rivalResults.length];
+  const progress = createRivalProgress(PLAYER_BASE_TOP_SPEED / UNITS_PER_M, undefined, duel, elapsedS);
+  // Later duels join a live field. Never materialise inside a car.
+  const startZ = player.z + RIDER_FWD;
+  let z = wrap(startZ + rivalGapM(progress, world.odometerM) * UNITS_PER_M, track.length);
+  let offset = rivalOffset(progress);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const line = [offset, ...LANE_OFFSETS, -.81, .81].find(candidate => world.traffic.every(other =>
+      Math.abs(signedForward(other.z, z, track.length)) >= 9 * UNITS_PER_M
+        || Math.abs(lanePosition(other) - candidate) >= .36));
+    if (line !== undefined) {
+      offset = line;
+      break;
+    }
+    // If the whole road is blocked, concede some of the rolling start.
+    progress.distanceM -= 9;
+    z = wrap(z - 9 * UNITS_PER_M, track.length);
+  }
   return {
     id: world.nextCarId++,
     z,
-    offset: 0.34,
+    offset,
     driftPhase: 0,
     driftAmp: 0,
-    speed: progress.speedMps * 100,
+    speed: progress.speedMps * UNITS_PER_M,
     sprite: 'scooter-rival',
     prevFwd: signedForward(z, player.z, track.length),
     prevLateral: Infinity,
     role: 'rival',
     rival: progress,
-    rivalMaxSpeedMps: maxSpeedMps,
-    rivalOriginZ: player.z,
   };
 }
 
@@ -433,12 +534,156 @@ export function getRival(world: World): Car | null {
 
 export function getRivalGapM(world: World, playerDistanceM = world.odometerM): number | null {
   const car = getRival(world);
-  return car?.rival ? rivalGapM(car.rival, playerDistanceM) : null;
+  if (!car?.rival) return null;
+  // The clock stops for the winner, but their margin keeps growing as they
+  // ride through the gate. Keep the displayed split in step with their bike.
+  return rivalGapM(car.rival, playerDistanceM);
 }
 
-/** Remove the physical opponent once the 12.6 km showdown has resolved. */
 export function retireRival(world: World): void {
   world.traffic = world.traffic.filter(car => car.role !== 'rival');
+}
+
+/** Called after grading each checkpoint, including the finish. Each duel can
+ * only be settled once and the next one starts even if the player lost. */
+export function finishDuel(
+  world: World, player: Player, track: Track, runTimeS: number, playerDistanceM = world.odometerM,
+): DuelResult | null {
+  const car = getRival(world);
+  const progress = car?.rival;
+  if (!car || !progress || playerDistanceM < progress.duel.finishM) return null;
+  // Victory stops the simulation immediately, before the world's last step.
+  if (progress.finishTimeS === null && runTimeS > progress.elapsedS) {
+    advanceRival(world, car, player, track, playerDistanceM, runTimeS - progress.elapsedS);
+  }
+  const overshoot = (playerDistanceM - progress.duel.finishM) / Math.max(1, player.speed / UNITS_PER_M);
+  const result = { duel: progress.duel, ...resolveRivalResult(progress, runTimeS - overshoot) };
+  world.rivalResults.push(result);
+  retireRival(world);
+  if (world.rivalResults.length < DUELS.length) world.traffic.push(spawnRival(world, player, track, runTimeS));
+  return result;
+}
+
+const BIKE_HALF = spriteWorldWidth('scooter-rival') / 2;
+const RIDER_SPACE_M = 4;
+const CAR_SPACE_M = 8;
+
+/** All vehicles still occupy their start-of-step positions here. The player
+ * has already moved, so reconstruct their starting gap from their odometer. */
+function advanceRival(world: World, car: Car, player: Player, track: Track, playerDistanceM: number, dt: number): void {
+  const progress = car.rival;
+  if (!progress || dt <= 0) return;
+  const speed = progress.speedMps;
+  const curve = findSegment(track, car.z).curve;
+  const aheadCurve = findSegment(track, car.z + speed * .58 * UNITS_PER_M).curve;
+  const x = car.offset;
+  const playerSpeed = player.speed / UNITS_PER_M;
+  const playerGap = -rivalGapM(progress, playerDistanceM) - playerSpeed * dt;
+  const riderWidth = BIKE_HALF + PLAYER_HALF + .095;
+  const spaces: PassingSpace[] = [];
+  const nearby: { other: Car; gap: number; v: number; width: number; start: number; end: number }[] = [];
+
+  function anticipate(gap: number, otherSpeed: number, width: number, length: number, other?: Car): void {
+    const closing = (speed - otherSpeed) * Math.sign(gap);
+    const enterS = Math.max(0, Math.abs(gap) - length - 3) / Math.max(1, closing);
+    if (enterS > 1.05) return;
+    const time = Math.min(1, enterS + .18);
+    const centre = other ? lanePosition(other, otherSpeed * time) : player.x + player.vx * Math.min(.16, time);
+    spaces.push({ x: centre, clearance: width + .075, enterS });
+  }
+  anticipate(playerGap, playerSpeed, riderWidth, RIDER_SPACE_M);
+  for (const other of world.traffic) {
+    if (other === car) continue;
+    const gap = signedForward(other.z, car.z, track.length) / UNITS_PER_M;
+    if (Math.abs(gap) > 135) continue;
+    const v = other.speed / UNITS_PER_M;
+    const width = BIKE_HALF + spriteWorldWidth(other.sprite) / 2 + .035;
+    nearby.push({ other, gap, v, width, start: lanePosition(other), end: lanePosition(other, v * dt) });
+    anticipate(gap, v, width, CAR_SPACE_M, other);
+  }
+  const line = chooseRivalLine(progress, x, curve, aheadCurve, spaces);
+  const steering = RIVAL_STEER_RATE * dt;
+  let nextX = x + clamp(approach(x, line, 8, dt) - x, -steering, steering);
+
+  // Once alongside, stay on the same side for the whole step. Include the
+  // car's moving centre, not just its nominal lane, until its tail is clear.
+  let left = -RIVAL_EDGE, right = RIVAL_EDGE;
+  for (const { other, gap, v, width, start, end } of nearby) {
+    if (Math.abs(gap) >= CAR_SPACE_M - 1e-6) continue;
+    const side = x < start ? -1 : 1;
+    // If a car's gentle weave would pinch the bike against the verge or
+    // another car, the driver holds their lane until the bike is clear.
+    const hold = (x - end) * side < width && (x - start) * side >= width - 1e-6;
+    if (hold) other.driftPhase -= Math.abs(v) * dt * WEAVE_RADIANS_PER_M;
+    const centre = hold ? start : end;
+    if (side < 0) right = Math.min(right, centre - width);
+    else left = Math.max(left, centre + width);
+  }
+  nextX = clamp(nextX, left, right);
+  const lastPlayerX = Number.isFinite(car.prevLateral) ? x + car.prevLateral : player.x;
+  const level = Math.abs(playerGap) < RIDER_SPACE_M - 1e-6;
+  const catchS = playerGap <= 0 ? (-playerGap - RIDER_SPACE_M) / Math.max(1, playerSpeed - speed) : Infinity;
+  if (level || catchS < .55) {
+    // Choose a side early enough to clear a fast diagonal approach. Once
+    // committed there is no room to dart across the oncoming rider's path.
+    const committed = level || catchS <= .28;
+    const aim = committed ? player.x : player.x + player.vx * .2;
+    let side = x < (committed ? lastPlayerX : aim) ? -1 : 1;
+    if (!committed && (side < 0 ? aim - left : right - aim) < riderWidth) side = -side;
+    if ((nextX - aim) * side < riderWidth + .075) {
+      const reach = Math.max(steering, Math.min(3 * dt, Math.abs(player.x - lastPlayerX)));
+      const desired = aim + side * (riderWidth + .075);
+      nextX = clamp(x + clamp(desired - x, -reach, reach), left, right);
+    }
+    // Only stop a rider actively steering into an occupied space. In
+    // particular a straight-running player must never get shoved sideways.
+    const escape = Math.min(side < 0 ? nextX - left : right - nextX, Math.max(0, catchS - dt) * 1.25);
+    const clearance = level ? riderWidth : Math.max(0, riderWidth - escape);
+    if (committed && (player.x - lastPlayerX) * side > 0 && (nextX - player.x) * side < clearance) {
+      player.x = side * Math.max(lastPlayerX * side, nextX * side - clearance);
+      if (player.vx * side > 0) player.vx = 0;
+    }
+  }
+
+  // A safe-looking destination is insufficient if the turn would take the
+  // bike through a bumper. Limit the following vehicle's actual step until
+  // the entire lateral sweep clears. Start braking before the hard limit.
+  let speedLimitMps = Infinity;
+  function follow(gap: number, otherSpeed: number, otherX: number, endX: number, width: number, length: number): void {
+    if (gap < length - 1e-6) return;
+    const clear = sweptLateralGap(x - otherX, nextX - endX, 0, 1);
+    if (clear >= width) return;
+    const room = Math.max(0, gap - length);
+    const braking = Math.max(speed - 65 * dt, otherSpeed + room / .45);
+    const exitS = (width - clear) / RIVAL_STEER_RATE;
+    const escaping = Math.abs(line - endX) > width && room > (speed - otherSpeed) * (exitS + .08);
+    speedLimitMps = Math.min(speedLimitMps, otherSpeed + room / dt, escaping ? Infinity : braking);
+  }
+  follow(playerGap, playerSpeed, lastPlayerX, player.x, riderWidth, RIDER_SPACE_M);
+  for (const { gap, v, width, start, end } of nearby) {
+    follow(gap, v, start, end, width, CAR_SPACE_M);
+  }
+  updateRival(progress, {
+    dt, playerDistanceM, curve, maxSpeedMps: PLAYER_BASE_TOP_SPEED / UNITS_PER_M,
+    difficultySpeedMul: world.mods.speed, speedLimitMps,
+  });
+  // Use the final, possibly braked, pace for fast traffic catching the bike.
+  for (const { other, gap, v, width, start, end } of nearby) {
+    if (-gap < CAR_SPACE_M - 1e-6 || sweptLateralGap(x - start, nextX - end, 0, 1) >= width) continue;
+    const cap = progress.speedMps + Math.max(0, -gap - CAR_SPACE_M) / dt;
+    if (v > cap) {
+      other.speed = cap * UNITS_PER_M;
+      other.brake = 1;
+    }
+  }
+  progress.lateralSpeed = (nextX - x) / dt;
+  const lean = clamp(curve / 8 * Math.min(1, speed / 75) + progress.lateralSpeed * .45, -1, 1);
+  progress.lean = approach(progress.lean, lean, 10, dt);
+  car.brake = approach(car.brake ?? 0, clamp((speed - progress.speedMps) / (dt * 10), 0, 1), 12, dt);
+  car.offset = nextX;
+  car.speed = progress.speedMps * UNITS_PER_M;
+  car.travelM = (car.travelM ?? 0) + progress.speedMps * dt;
+  car.z = wrap(player.z + RIDER_FWD + rivalGapM(progress, playerDistanceM) * UNITS_PER_M, track.length);
 }
 
 function hitWindowT(prevFwd: number, fwd: number): [number, number] | null {
@@ -480,7 +725,15 @@ function sweptLateralGap(prevLateral: number, lateral: number, t0: number, t1: n
 
 // The slipstream wake: it starts just beyond crash reach ahead of the bike and
 // extends this far up the road. Tucking in builds a slingshot (main.ts).
-const DRAFT_RANGE = ROAD.segmentLength * 2.6;
+// A first-region van closes at ~38 m/s. Give the rider about one second
+// to charge, then actually steer clear before reaching its bumper.
+export const DRAFT_RANGE = 42 * UNITS_PER_M;
+export const DRAFT_CHARGE_TIME = 1.1;
+export const SLING_MIN_CHARGE = 0.55;
+
+export function wakeHalfWidth(car: Car): number {
+  return carHitHalfWidth(car.sprite) + 0.05;
+}
 
 /**
  * How strongly the rider is tucked in a car's slipstream right now: 0 (not
@@ -492,19 +745,19 @@ const DRAFT_RANGE = ROAD.segmentLength * 2.6;
 export function draftAt(world: World, player: Player, track: Track): number {
   let best = 0;
   for (const car of world.traffic) {
+    if (car.speed <= 0) continue;
     const d = signedForward(car.z, player.z, track.length);
     const beyond = d - HIT_NOSE;
     if (beyond <= 0 || beyond > DRAFT_RANGE) continue;
-    const drift = Math.sin(car.driftPhase + world.odometerM * 0.02) * car.driftAmp;
-    const laneOffset = clamp(car.offset + drift, -0.85, 0.85);
-    if (Math.abs(player.x - laneOffset) > carHitHalfWidth(car.sprite) + 0.05) continue;
+    const laneOffset = lanePosition(car);
+    if (Math.abs(player.x - laneOffset) > wakeHalfWidth(car)) continue;
     best = Math.max(best, 1 - beyond / DRAFT_RANGE);
   }
   return best;
 }
 
 export function createWorld(seed = 0x1a2b3c, mods: WorldMods = { density: 1, speed: 1 }): World {
-  return { pickups: [], traffic: [], markers: [], hazards: [], rng: makeRng(seed), odometerM: 0, mods: { ...mods }, nextCarId: 1, lastTrailOffset: 0 };
+  return { pickups: [], traffic: [], dailyTraffic: false, rivalResults: [], markers: [], hazards: [], rng: makeRng(seed), odometerM: 0, mods: { ...mods }, nextCarId: 1, lastTrailOffset: 0 };
 }
 
 // ---- what you can HEAR of the traffic ---------------------------------------
@@ -553,8 +806,7 @@ export function audibleTraffic(world: World, player: Player, track: Track, limit
     // much quieter than half as loud, which is how engines actually behave.
     const t = clamp((d + HEAR_BEHIND) / (HEAR_AHEAD + HEAR_BEHIND), 0, 1);
     const proximity = Math.pow(1 - t, 1.8);
-    const drift = Math.sin(car.driftPhase + world.odometerM * 0.02) * car.driftAmp;
-    const laneOffset = clamp(car.offset + drift, -0.85, 0.85);
+    const laneOffset = lanePosition(car);
     const lateral = laneOffset - player.x;
     const angular = lateral / (1 + Math.max(0, d) / PAN_REF);
     heard.push({
@@ -569,18 +821,23 @@ export function audibleTraffic(world: World, player: Player, track: Track, limit
   return heard.slice(0, limit);
 }
 
-/** (Re)populate the world ahead of the player for a fresh run. The opening
- *  Fren rival only rides the grand tour — the 600B world tour is a victory
- *  lap, so `rival: false` skips spawning them. */
-export function resetWorld(world: World, player: Player, track: Track, opts: { rival?: boolean } = {}): void {
+/** Only the full Grand Tour runs the five championship duels. */
+export function resetWorld(world: World, player: Player, track: Track, opts: { rival?: boolean; dailySeed?: number } = {}): void {
   world.odometerM = 0;
+  world.rivalResults = [];
+  world.dailyTraffic = opts.dailySeed !== undefined;
   world.traffic = [];
   world.pickups = []; // pickups are added on the clock by main.ts, not pre-populated
   world.markers = []; // gates/finish are added by main.ts as boundaries approach
   world.hazards = []; // potholes are added on the clock too (prehistoric tour only)
+  if (opts.dailySeed !== undefined) {
+    world.nextCarId = 1;
+    dailyField(world, player, track, opts.dailySeed);
+    return;
+  }
   const target = targetCars(world);
   for (let i = 0; i < target; i += 1) world.traffic.push(spawnCarAhead(world, player, track));
-  if (opts.rival !== false) world.traffic.push(spawnRival(world, player, track));
+  if (opts.rival !== false && getActiveTour() === 'grand') world.traffic.push(spawnRival(world, player, track));
 }
 
 /**
@@ -615,28 +872,24 @@ export function updateWorld(
   // per step when under target, and shrinks at the recycle point (never mid-
   // screen) when over — so the road thickens over the journey without pops.
   const carTarget = targetCars(world);
-  if (regularCarCount(world) < carTarget) world.traffic.push(spawnCarAhead(world, player, track));
+  if (!world.dailyTraffic && regularCarCount(world) < carTarget) world.traffic.push(spawnCarAhead(world, player, track));
+  for (const car of world.traffic) {
+    if (car.sprite.startsWith('car-')) driveTraffic(car, world, track, dt);
+  }
+  const opponent = getRival(world);
+  if (opponent) advanceRival(world, opponent, player, track, world.odometerM, dt);
   for (let ci = world.traffic.length - 1; ci >= 0; ci -= 1) {
     const car = world.traffic[ci];
-    if (car.role === 'rival' && car.rival && car.rivalMaxSpeedMps && car.rivalOriginZ !== undefined) {
-      updateRival(car.rival, {
-        dt,
-        playerDistanceM: world.odometerM,
-        maxSpeedMps: car.rivalMaxSpeedMps,
-        difficultySpeedMul: world.mods.speed,
-      });
-      car.speed = car.rival.speedMps * 100;
-      car.z = wrap(car.rivalOriginZ + car.rival.distanceM * 100, track.length);
-      // A readable, deterministic lane rhythm. At the finish the Fren pulls to
-      // the outside instead of parking squarely on the racing line.
-      car.offset = car.rival.finishTimeS === null
-        ? Math.sin(car.rival.distanceM * 0.0017 + 0.7) * 0.5
-        : 0.72;
-    } else {
+    if (car.rival?.finishTimeS != null) {
+      car.prevFwd = signedForward(car.z, player.z, track.length);
+      car.prevLateral = player.x - lanePosition(car);
+      continue;
+    }
+    if (!car.rival) {
+      car.travelM = (car.travelM ?? 0) + Math.abs(car.speed) * dt / UNITS_PER_M;
       car.z = wrap(car.z + car.speed * dt, track.length);
     }
-    const drift = Math.sin(car.driftPhase + world.odometerM * 0.02) * car.driftAmp;
-    const laneOffset = clamp(car.offset + drift, -0.85, 0.85);
+    const laneOffset = lanePosition(car);
     const d = signedForward(car.z, player.z, track.length);
     const lateral = player.x - laneOffset;
 
@@ -663,6 +916,7 @@ export function updateWorld(
     // loop point) — not a genuine pass. (Traffic never actually reaches the seam,
     // but this keeps the swept interval honest regardless.)
     const genuineStep = zHi - zLo < track.length / 2;
+    if (car.rival && genuineStep && car.prevFwd <= RIDER_FWD && d > RIDER_FWD) events.push({ type: 'rivalCounter' });
     const hitWindow = genuineStep ? hitWindowT(car.prevFwd, d) : null;
     const passGap = hitWindow
       ? sweptLateralGap(car.prevLateral, lateral, hitWindow[0], hitWindow[1])
@@ -673,7 +927,7 @@ export function updateWorld(
 
     if (!invuln && closing && hitWindow && passGap < effGap) {
       events.push({ type: 'crash', sprite: car.sprite });
-      if (car.role === 'traffic') Object.assign(car, spawnCarAhead(world, player, track));
+      if (car.role === 'traffic' && !world.dailyTraffic) Object.assign(car, spawnCarAhead(world, player, track));
       else {
         car.prevFwd = d;
         car.prevLateral = lateral;
@@ -700,7 +954,7 @@ export function updateWorld(
     car.prevFwd = d;
     car.prevLateral = lateral;
 
-    if (car.role === 'traffic' && d < -RECYCLE_BEHIND) {
+    if (car.role === 'traffic' && !world.dailyTraffic && d < -RECYCLE_BEHIND) {
       if (regularCarCount(world) > carTarget) world.traffic.splice(ci, 1);
       else Object.assign(car, spawnCarAhead(world, player, track));
     }
@@ -734,16 +988,19 @@ export function updateWorld(
     const riderZ = wrap(player.z + RIDER_FWD, track.length);
     const baseIdx = Math.floor(riderZ / ROAD.segmentLength) % track.segments.length;
     const sceneryKit = sceneryKitAt(world.odometerM);
+    const terrain = terrainAt(world.odometerM);
     const stepZ = Math.max(0, player.speed * dt);
     for (let k = -1; k < 2; k += 1) {
       const seg = track.segments[(baseIdx + k + track.segments.length) % track.segments.length];
       const d = signedForward(seg.p1.world.z, riderZ, track.length);
       if (d > SCENERY_HIT_AHEAD || d < -(SCENERY_HIT_BEHIND + stepZ)) continue;
+      if (sceneryBlocked(seg, world.markers, track.length)) continue;
       for (const item of seg.scenery) {
         const sprite = resolveScenerySprite(item.name, sceneryKit, seg.index + (item.offset > 0 ? 0.5 : 0));
         const hitHalf = sceneryHitHalfWidth(sprite);
         if (hitHalf === null) continue;
-        if (Math.abs(player.x - item.offset) < hitHalf + PLAYER_HALF) {
+        const offset = sceneryOffset(sprite, item.offset, item.offset < 0 ? terrain.left : terrain.right);
+        if (Math.abs(player.x - offset) < hitHalf + PLAYER_HALF) {
           events.push({ type: 'crash', sprite });
           return events;
         }

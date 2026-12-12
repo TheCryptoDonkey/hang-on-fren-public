@@ -1,45 +1,50 @@
 # Gamestr listing submission
 
-Everything gamestr's quick-start step 5 ("Add Game Metadata — contact us to get
-your game listed") asks for, ready to send. Scores publish to Gamestr's main
-and test relays in the spec's kind-30762 shape, game-signed.
+The publisher maintains [game.json](../game.json) and serves it at
+[/game.json](https://hang-on-fren.playechoseven.com/game.json). Its controller
+profile supplies the game's phone controls. Catalogue support for the
+proposed game definition extension remains unconfirmed.
 
 ## Metadata
 
 | Field | Value |
-|---|---|
-| **Name** | Hang On, Fren |
-| **Game identifier** (`game` tag) | `hangonfren` |
-| **Description** | Riviera Vespa arcade racer — a 42 km grand tour across ten regions, one finish line. Grab the roses, sink the beers (carefully), mind the fly agaric. |
-| **Play URL** | https://hang-on-fren.playechoseven.com/ |
-| **Icon** (512×512) | https://hang-on-fren.playechoseven.com/icons/icon-512.png |
-| **Banner / title art** | https://hang-on-fren.playechoseven.com/art/title-art-orig.png |
-| **Genres** | arcade, racing, casual |
-| **Platform** | web (desktop + mobile, PWA) |
+| --- | --- |
+| Name | Hang On, Fren |
+| Developer | The Crypto Donkey |
+| Game identifier | `hangonfren` |
+| Tagline | Five rivals. Ten regions. One Grand Tour. |
+| Description | Race a Vespa along the Amalfi Coast, take on five rivals in the Grand Tour, or beat a friend’s ghost in the 4.2 km Daily Fren. |
+| Play URL | https://hang-on-fren.playechoseven.com/ |
+| Icon (512×512) | https://hang-on-fren.playechoseven.com/icons/icon-512.png |
+| Banner | https://hang-on-fren.playechoseven.com/art/title-art-orig.webp |
+| Genres | arcade, racing, casual |
+| Platform | Web on desktop and mobile, PWA |
+| Controls | Keyboard, gamepad, touch and paired phone |
 
-## Score signing (for the verified badge)
+## Score signing
+
+Riders authorise the claim request with NIP-98 using a guest or personal
+Nostr key. The service checks plausibility, signs accepted scores with the
+game key and publishes improvements per address. The napplet keeps scores local.
 
 | Field | Value |
-|---|---|
-| **Signing model** | Game developer pubkey — a server-side claim service validates each run and signs the kind-30762 with the game key; players never sign scores |
-| **Game dev npub** | `npub12ycjmydvdlrwx5q9cgm9dv80lg2eez0ykg09dcz56kh49tw8cfeqnap6qw` |
-| **Game dev pubkey (hex)** | `51312d91ac6fc6e35005c23656b0effa159c89e4b21e56e054d5af52adc7c272` |
-| **Event shape** | kind 30762, `d` = `hangonfren:<player-pubkey>:<level>`, `state` = `final`, player attributed via `p` tag |
-| **Relays published to** | main.relay.gamestr.io, relay.trotters.cc, nos.lol, relay.damus.io, relay.nostr.band, relay.primal.net, relay.ditto.pub |
+| --- | --- |
+| Game npub | `npub12ycjmydvdlrwx5q9cgm9dv80lg2eez0ykg09dcz56kh49tw8cfeqnap6qw` |
+| Game public key | `51312d91ac6fc6e35005c23656b0effa159c89e4b21e56e054d5af52adc7c272` |
+| Event | Kind 30762, `game=hangonfren`, `state=final`, rider public key in `p`, one-based `level` |
+| Address | `d=hangonfren:<player-pubkey>:<level-key>` using [tour and daily keys](deployment.md#roll-out-scoreboard-v2-before-activating-the-client) |
+| Default write relays | main.relay.gamestr.io, relay.trotters.cc, nos.lol, relay.damus.io, relay.nostr.band, relay.primal.net, relay.ditto.pub |
 
 ## Ready-to-send message
 
-> Hi — I'd like to list my game on Gamestr.
->
-> **Hang On, Fren** (game id `hangonfren`) is a free web-based Riviera Vespa
-> arcade racer: a 42 km grand tour across ten regions with roses to grab and a
-> finish line to chase. Play at https://hang-on-fren.playechoseven.com/
->
-> Scores are game-dev signed (kind 30762, per your spec) by
-> `npub12ycjmydvdlrwx5q9cgm9dv80lg2eez0ykg09dcz56kh49tw8cfeqnap6qw` — a
-> server-side claim service validates each run before signing, so I'd like
-> that pubkey registered for the verified badge.
->
-> Icon: https://hang-on-fren.playechoseven.com/icons/icon-512.png
-> Banner: https://hang-on-fren.playechoseven.com/art/title-art-orig.png
-> Genres: arcade, racing, casual
+Hi, I'd like to list Hang On, Fren (`hangonfren`) on Gamestr. It's a free
+Vespa racer with a 42 km Grand Tour, five rivals and a 4.2 km Daily Fren.
+Play at https://hang-on-fren.playechoseven.com/
+
+Could you register the game key for the verified badge? Our claim service
+checks each run before signing kind 30762 scores with
+`npub12ycjmydvdlrwx5q9cgm9dv80lg2eez0ykg09dcz56kh49tw8cfeqnap6qw`.
+
+The genres are arcade, racing and casual. Here are the
+[512×512 icon](https://hang-on-fren.playechoseven.com/icons/icon-512.png)
+and [banner](https://hang-on-fren.playechoseven.com/art/title-art-orig.webp).

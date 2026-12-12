@@ -25,6 +25,12 @@ export interface ScoreState {
 }
 
 // Points. Distance dominates (skill-first), pickups/overtakes are the spice.
+// The prehistoric orange line has its own cadence and score allowance.
+export const PILL_INTERVAL = 2.5;
+export const PILL_TRAIL = 9;
+export const PILL_POINTS = 600;
+const MAX_STREAK_STEPS = 9;
+export const MAX_STREAK_BONUS = 1 + MAX_STREAK_STEPS * 0.1;
 const POINTS_PER_METRE = 1;
 const POINTS_PER_FUEL = 120;
 const POINTS_PER_ROSE = 400; // rare special
@@ -66,7 +72,7 @@ function bumpStreak(state: ScoreState): number {
   state.roseStreak += 1;
   if (state.roseStreak > state.bestRoseStreak) state.bestRoseStreak = state.roseStreak;
   // Streak multiplier rewards clean pickup runs without over-scaling.
-  return 1 + Math.min(state.roseStreak - 1, 9) * 0.1;
+  return 1 + Math.min(state.roseStreak - 1, MAX_STREAK_STEPS) * 0.1;
 }
 
 /** A petrol can (the common pickup) grants points + tops up the clock. */
@@ -225,11 +231,10 @@ export interface ScoreEventOptions {
   playerMode?: 'guest' | 'nostr';
   /** 1-based level/region reached (gamestr-wide `level` discovery tag). */
   level?: number;
-  /** Which tour the run rode. The prehistoric stone tour is stamped as a
-   *  `tour` tag AND scores into its own addressable namespace (see
-   *  scoreLevelKey) — its pill/drift economy prices runs on a different scale,
-   *  so it boards apart from the road tours. */
-  tour?: string;
+  /** Omitted by original clients, which rode the Grand Tour. */
+  tour?: ScoreTour;
+  /** Original run start in milliseconds. Required to identify the daily board. */
+  startedAt?: number;
   /** Explicit play URL for the `r`/`source` tags — the claim server passes its
    *  configured public URL; the browser client derives it from `location`. */
   siteUrl?: string;
@@ -239,14 +244,21 @@ export interface ScoreEventOptions {
   btcUsdCents?: number;
 }
 
-/**
- * The addressable per-level namespace a run scores into (the tail of the `d`
- * tag, and the claim service's best-score key — shared so they can never
- * drift). The secret stone tour gets its own namespace: a prehistoric run must
- * never REPLACE (or be replaced by) a road-tour score at the same level number.
- */
-export function scoreLevelKey(tour: string | undefined, level: number): string {
-  return tour === 'stone' ? `stone-${level}` : String(level);
+export type ScoreTour = 'grand' | 'world' | 'stone' | 'daily';
+
+export function scoreDay(startedAt: number | undefined): string {
+  if (startedAt === undefined || !Number.isInteger(startedAt) || startedAt < 0) {
+    throw new RangeError('invalid_daily_start');
+  }
+  return new Date(startedAt).toISOString().slice(0, 10);
+}
+
+/** Relay address and server best-score key. Keep the original Grand and
+ *  Stone addresses. A daily belongs to the UTC day it started, even if it
+ *  finished after midnight or was submitted from an offline queue. */
+export function scoreLevelKey(tour: ScoreTour | undefined, level: number, startedAt?: number): string {
+  if (tour === 'daily') return `daily-${scoreDay(startedAt)}-${level}`;
+  return tour === 'world' || tour === 'stone' ? `${tour}-${level}` : String(level);
 }
 
 /** The human-readable line gamestr renders as the event body (their spec wants
@@ -258,6 +270,12 @@ function scoreMessage(summary: RunSummary, level: number, playerName?: string, t
     return summary.endedBy === 'finish'
       ? `${rider} survived 600 BILLION YEARS BC — ${summary.score} points over ${km} km on ${GAME_TITLE}!`
       : `${rider} scored ${summary.score} points over ${km} km in 600 BILLION YEARS BC on ${GAME_TITLE}.`;
+  }
+  if (tour === 'world' || tour === 'daily') {
+    const name = tour === 'world' ? '600B World Tour' : 'Daily Sprint';
+    return summary.endedBy === 'finish'
+      ? `${rider} finished the ${name} — ${summary.score} points over ${km} km on ${GAME_TITLE}!`
+      : `${rider} scored ${summary.score} points over ${km} km in the ${name} on ${GAME_TITLE}.`;
   }
   if (summary.endedBy === 'finish') {
     return `${rider} finished the grand tour — ${summary.score} points over ${km} km on ${GAME_TITLE}!`;
@@ -283,7 +301,7 @@ export function buildScoreEvent(summary: RunSummary, playerPubkey = 'guest', opt
   const source = opts.siteUrl ? hostOf(opts.siteUrl) : gameSource();
   const level = opts.level ?? 1;
   const tags = [
-    ['d', `${GAME_ID}:${playerPubkey}:${scoreLevelKey(opts.tour, level)}`],
+    ['d', `${GAME_ID}:${playerPubkey}:${scoreLevelKey(opts.tour, level, opts.startedAt)}`],
     ['game', GAME_ID],
     ['score', String(summary.score)],
     ['p', playerPubkey],
@@ -320,6 +338,7 @@ export function buildScoreEvent(summary: RunSummary, playerPubkey = 'guest', opt
   // tour used to add a ['t','secret'] tag from its days as the hidden level —
   // it's a regular tour now, so the tour tag alone carries it.)
   if (opts.tour) tags.push(['tour', opts.tour]);
+  if (opts.tour === 'daily') tags.push(['day', scoreDay(opts.startedAt)]);
   return {
     kind: SCORE_KIND,
     created_at: Math.floor(Date.now() / 1000),

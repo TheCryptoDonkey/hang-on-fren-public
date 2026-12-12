@@ -7,6 +7,8 @@
 // straight), so driving is effectively infinite — difficulty and roses are
 // driven by total distance elsewhere, not by track position.
 
+import { GRAND_COURSE, type RoadFeature, type Profile } from './grand-course.js';
+import { STAGE_M } from './stages.js';
 import { clamp, easeInOut, lerp, wrap, approach, makeRng, pick } from './util.js';
 
 export const ROAD = {
@@ -120,7 +122,7 @@ export interface Track {
 
 export type TrackFeatureName =
   // The road tours' set-pieces (buildTrack)…
-  | 'billion-bend' | 'blind-summit-west' | 'blind-summit-east'
+  | RoadFeature
   // …and the prehistoric drift monsters (buildStoneTrack).
   | 'eternity-left' | 'serpent' | 'carousel' | 'long-right-home';
 
@@ -135,10 +137,14 @@ function lastY(segments: Segment[]): number {
 
 function addSegment(segments: Segment[], curve: number, y: number): void {
   const n = segments.length;
-  const prevY = lastY(segments);
+  // Neighbours meet at exactly one point in world and screen space.
+  // Sharing it saves three objects per segment across the 42 km road.
+  const p1 = segments[n - 1]?.p2 ?? {
+    world: { x: 0, y: 0, z: 0 }, screen: { x: 0, y: 0, w: 0, scale: 0 },
+  };
   segments.push({
     index: n,
-    p1: { world: { x: 0, y: prevY, z: n * ROAD.segmentLength }, screen: { x: 0, y: 0, w: 0, scale: 0 } },
+    p1,
     p2: { world: { x: 0, y, z: (n + 1) * ROAD.segmentLength }, screen: { x: 0, y: 0, w: 0, scale: 0 } },
     curve,
     color: Math.floor(n / ROAD.rumbleSegments) % 2 ? 'dark' : 'light',
@@ -190,115 +196,58 @@ function addTransition(
   }
 }
 
-const LEN = { short: 25, medium: 50, long: 100, epic: 180, ultra: 260 };
-const CURVE = { easy: 2, medium: 4, hard: 6.5, evil: 8.5, hairpin: 11 };
-const HILL = { low: 1100, medium: 3000, high: 6200, huge: 9500 };
+const LEN = { short: 25, medium: 50, long: 100, epic: 180 };
+const CURVE = { easy: 2, medium: 4, hard: 6.5, hairpin: 11 };
+const HILL = { low: 1100, medium: 3000, high: 6200 };
 /** Curvature at which roadside chevrons start warning the rider. */
 export const TIGHT_CURVE_THRESHOLD = 8;
 
+// Read the profile once in increasing distance order as we bake the track.
+// A repeated target holds a constant radius or level, including past the
+// final point where each leg leaves a straight run into its checkpoint.
+function sampleProfile(profile: Profile): (metres: number) => number {
+  let next = 0;
+  return metres => {
+    while (next < profile.length && metres >= profile[next][0]) next++;
+    const fromM = next === 0 ? 0 : profile[next - 1][0];
+    const from = next === 0 ? 0 : profile[next - 1][1];
+    if (next === profile.length) return from;
+    const [toM, to] = profile[next];
+    return lerp(from, to, easeInOut((metres - fromM) / (toM - fromM)));
+  };
+}
+
 /**
- * Build a long, varied, seamless-looping Riviera track with real menace: big
- * climbs and crests, plunging descents, fast sweepers — and the nasty stuff:
- * a SNAKE of S-bends with no recovery straights, a deceptive double-apex TRAP
- * that eases mid-corner then bites again, a downhill CORKSCREW of alternating
- * hairpins and a flat-out CHICANE on the run home. All hills return to zero
- * and both ends are straight so wrapping `player.z` past the end is invisible.
+ * One continuous Grand Tour. Its first four legs also carry the World Tour,
+ * whose landmarks and terrain are resolved by stage, independently of the road.
+ * All distances in the road book are local to a leg, including tunnel mouths.
  */
 export function buildTrack(): Track {
-  const s: Segment[] = [];
+  const segments: Segment[] = [];
   const features = {} as Record<TrackFeatureName, TrackFeature>;
-  const markFeature = (name: TrackFeatureName, build: () => void): void => {
-    const startIndex = s.length;
-    build();
-    features[name] = { startIndex, endIndex: s.length - 1 };
-  };
+  const overheads: Overhead[] = [];
+  const stepM = ROAD.segmentLength / UNITS_PER_M;
 
-  addRoad(s, LEN.short, LEN.medium, LEN.short, 0, 0); // flat start straight
-  // gentle warm-up bends
-  addRoad(s, LEN.medium, LEN.medium, LEN.medium, CURVE.medium, HILL.low);
-  addRoad(s, LEN.medium, LEN.short, LEN.medium, -CURVE.hard, -HILL.low);
-
-  // THE BILLION BEND — more than two kilometres of one continuous set-piece.
-  // A long left starts lazy, keeps tightening until the rider is fully loaded,
-  // hits a hairpin-strength compression, then snaps across into a long right
-  // that only gradually releases. There is no fake recovery straight anywhere.
-  markFeature('billion-bend', () => {
-    addTransition(s, LEN.medium, 0, -CURVE.easy, HILL.low);
-    addTransition(s, LEN.ultra, -CURVE.easy, -CURVE.medium, HILL.medium);
-    addTransition(s, LEN.epic, -CURVE.medium, -CURVE.hard, HILL.low);
-    addTransition(s, LEN.short, -CURVE.hard, -CURVE.hairpin, 0);
-    addTransition(s, LEN.short, -CURVE.hairpin, CURVE.hard, -HILL.low);
-    addTransition(s, LEN.epic, CURVE.hard, CURVE.medium, -HILL.medium);
-    addTransition(s, LEN.ultra, CURVE.medium, CURVE.easy, -HILL.low);
-    addTransition(s, LEN.medium, CURVE.easy, 0, 0);
-  });
-
-  // big climb into a long right-hander cresting a huge hill
-  addRoad(s, LEN.medium, LEN.long, LEN.medium, CURVE.medium, HILL.huge);
-  // long left sweeper plunging back down the far side
-  addRoad(s, LEN.medium, LEN.long, LEN.long, -CURVE.hard, -HILL.high);
-  addRoad(s, LEN.short, LEN.medium, LEN.short, 0, -HILL.medium); // steep drop-away
-
-  // BLIND SUMMIT WEST — the climb shows only sky. The tight left and most of
-  // the plunge are deliberately over the crown, hidden until the front wheel
-  // gets light at the top.
-  markFeature('blind-summit-west', () => {
-    addRoad(s, LEN.medium, LEN.long, LEN.short, 0, HILL.huge);
-    addTransition(s, LEN.short, 0, -CURVE.hairpin, -HILL.low);
-    addTransition(s, LEN.long, -CURVE.hairpin, -CURVE.hard, -(HILL.huge - HILL.low));
-    addTransition(s, LEN.medium, -CURVE.hard, 0, 0);
-  });
-
-  // THE SNAKE — hard esses flicking left-right-left with NO recovery straights:
-  // each bend hands straight into the next, so the bike is always loaded up.
-  addRoad(s, LEN.medium, LEN.short, LEN.short, CURVE.hard, HILL.low);
-  addRoad(s, LEN.short, LEN.short, LEN.short, -CURVE.hard, HILL.low);
-  addRoad(s, LEN.short, LEN.short, LEN.short, CURVE.hard, -HILL.low);
-  addRoad(s, LEN.short, LEN.short, LEN.medium, -CURVE.hard, -HILL.low);
-  // FIRST HAIRPIN — tight right, then immediately back left, over a rise
-  addRoad(s, LEN.short, LEN.short, LEN.short, CURVE.hairpin, HILL.medium);
-  addRoad(s, LEN.short, LEN.short, LEN.short, -CURVE.hairpin, -HILL.low);
-  // climb to a second crest, then a long downhill right sweeper
-  addRoad(s, LEN.medium, LEN.long, LEN.medium, -CURVE.medium, HILL.high);
-  addRoad(s, LEN.medium, LEN.long, LEN.long, CURVE.hard, -HILL.high);
-
-  // BLIND SUMMIT EAST — a second skyline trap with the opposite turn direction,
-  // so learning the first crest does not make every summit predictable.
-  markFeature('blind-summit-east', () => {
-    addRoad(s, LEN.medium, LEN.long, LEN.medium, CURVE.easy, HILL.high);
-    addTransition(s, LEN.short, 0, CURVE.hairpin, -HILL.low);
-    addTransition(s, LEN.long, CURVE.hairpin, CURVE.medium, -(HILL.high - HILL.low));
-    addTransition(s, LEN.medium, CURVE.medium, 0, 0);
-  });
-
-  // THE TRAP — a deceptive double-apex right: it eases mid-corner just long
-  // enough to tempt you back onto the throttle, then tightens again.
-  addRoad(s, LEN.medium, LEN.short, LEN.short, CURVE.evil, HILL.low);
-  addRoad(s, LEN.short, LEN.short, LEN.short, CURVE.easy, 0); // the false exit…
-  addRoad(s, LEN.short, LEN.short, LEN.medium, CURVE.evil, -HILL.low); // …and the second bite
-  // SECOND HAIRPIN the other way, cresting a rise
-  addRoad(s, LEN.short, LEN.short, LEN.short, -CURVE.hairpin, HILL.medium);
-  addRoad(s, LEN.short, LEN.medium, LEN.short, CURVE.hard, -HILL.medium);
-  // THE CORKSCREW — three alternating hairpins tumbling down a hillside
-  addRoad(s, LEN.short, LEN.short, LEN.short, CURVE.hairpin, -HILL.low);
-  addRoad(s, LEN.short, LEN.short, LEN.short, -CURVE.hairpin, -HILL.low);
-  addRoad(s, LEN.short, LEN.short, LEN.short, CURVE.hairpin, -HILL.low);
-  // flat-out CHICANE — fast left-right-left flicks with the throttle pinned
-  addRoad(s, LEN.short, LEN.short, LEN.short, -CURVE.hard, 0);
-  addRoad(s, LEN.short, LEN.short, LEN.short, CURVE.hard, 0);
-  addRoad(s, LEN.short, LEN.short, LEN.short, -CURVE.hard, HILL.low);
-  // sweeping esses back toward the start height
-  addRoad(s, LEN.medium, LEN.medium, LEN.medium, -CURVE.medium, HILL.low);
-  addRoad(s, LEN.medium, LEN.medium, LEN.medium, CURVE.easy, -HILL.low);
-  addRoad(s, LEN.long, LEN.medium, LEN.long, 0, 0); // flat finishing straight
-
-  // Force the seam flat: null any residual height so the loop point is clean.
-  const residual = lastY(s);
-  if (Math.abs(residual) > 0.5) addRoad(s, LEN.medium, LEN.short, LEN.medium, 0, -residual);
-
-  const overheads = addOverheads(s);
-
-  return { segments: s, length: s.length * ROAD.segmentLength, features, overheads };
+  for (const leg of GRAND_COURSE) {
+    const base = segments.length;
+    const curveAt = sampleProfile(leg.curve);
+    const heightAt = sampleProfile(leg.height);
+    for (let m = 0; m < STAGE_M; m += stepM) {
+      addSegment(segments, curveAt(m), heightAt(m + stepM) * UNITS_PER_M);
+    }
+    if (leg.feature) {
+      const [name, startM, endM] = leg.feature;
+      features[name] = { startIndex: base + startM / stepM, endIndex: base + endM / stepM - 1 };
+    }
+    for (const [startM, endM] of leg.overheads ?? []) {
+      const start = base + startM / stepM;
+      overheads.push(endM === undefined
+        ? { kind: 'overpass', start, end: start + OVERPASS_LEN }
+        : { kind: 'tunnel', start, end: base + endM / stepM - 1 });
+    }
+  }
+  stampOverheads(segments, overheads);
+  return { segments, length: segments.length * ROAD.segmentLength, features, overheads };
 }
 
 /**
@@ -403,11 +352,12 @@ export function buildStoneTrack(): Track {
   addRoad(s, LEN.short, LEN.short, LEN.short, CURVE.hard, 0);
   addRoad(s, LEN.long, LEN.long, LEN.long, 0, 0);
 
-  // Force the seam flat, exactly as buildTrack does.
+  // Force the seam flat even if the last eased hill left a residual.
   const residual = lastY(s);
   if (Math.abs(residual) > 0.5) addRoad(s, LEN.medium, LEN.short, LEN.medium, 0, -residual);
 
-  const overheads = addOverheads(s, STONE_OVERHEADS);
+  const overheads = stoneOverheads(s.length);
+  stampOverheads(s, overheads);
 
   return { segments: s, length: s.length * ROAD.segmentLength, features, overheads };
 }
@@ -425,16 +375,6 @@ interface OverheadSpec {
   kind: OverheadKind;
 }
 
-const ROAD_OVERHEADS: readonly OverheadSpec[] = [
-  { frac: 0.14, len: OVERPASS_LEN, kind: 'overpass' },
-  { frac: 0.21, len: TUNNEL_LEN, kind: 'tunnel' },
-  { frac: 0.36, len: OVERPASS_LEN, kind: 'overpass' },
-  { frac: 0.48, len: TUNNEL_LEN + 40, kind: 'tunnel' }, // the long one
-  { frac: 0.6, len: OVERPASS_LEN, kind: 'overpass' },
-  { frac: 0.72, len: TUNNEL_LEN, kind: 'tunnel' },
-  { frac: 0.84, len: OVERPASS_LEN, kind: 'overpass' },
-];
-
 // The stone track's caves (Scene.cave restyles tunnels into candle-lit rock
 // bores) and rock arches: one cave through the Serpent's esses, the long cave
 // on its own straight, arches flashing over the big descent and the run home.
@@ -447,35 +387,20 @@ const STONE_OVERHEADS: readonly OverheadSpec[] = [
   { frac: 0.88, len: OVERPASS_LEN, kind: 'overpass' },
 ];
 
-/**
- * Bore the tunnels and throw the bridges across, then stamp every affected
- * segment so the renderer never has to search for them.
- *
- * Placed as fractions of the finished road rather than authored inline, so the
- * track can be re-shaped freely without anyone having to remember to move the
- * tunnels — they land in the same PLACES on the journey regardless of how the
- * corners in between get rewritten.
- */
-function addOverheads(segments: Segment[], specs: readonly OverheadSpec[] = ROAD_OVERHEADS): Overhead[] {
-  const n = segments.length;
-  const at = (frac: number, len: number, kind: OverheadKind): Overhead | null => {
+function stoneOverheads(n: number): Overhead[] {
+  return STONE_OVERHEADS.map(({ frac, len, kind }) => {
     const start = Math.floor(n * frac);
-    const end = start + len;
-    // Never straddle the seam: the loop point would put a tunnel mouth behind you
-    // and its far wall in front, which is exactly as odd as it sounds.
-    if (start < SEAM_GUARD || end > n - SEAM_GUARD) return null;
-    return { kind, start, end };
-  };
-  const overheads = specs
-    .map(spec => at(spec.frac, spec.len, spec.kind))
-    .filter((o): o is Overhead => o !== null);
+    return { kind, start, end: start + len };
+  }).filter(o => o.start >= SEAM_GUARD && o.end <= n - SEAM_GUARD);
+}
 
+/** Stamp once at build time. The renderer only visits its local draw window. */
+function stampOverheads(segments: Segment[], overheads: Overhead[]): void {
   for (const overhead of overheads) {
-    for (let i = overhead.start; i <= overhead.end && i < n; i += 1) {
+    for (let i = overhead.start; i <= overhead.end; i += 1) {
       segments[i].overhead = overhead;
     }
   }
-  return overheads;
 }
 
 /**
@@ -572,8 +497,8 @@ export function findSegment(track: Track, z: number): Segment {
  *
  * The road loops, but total distance and track position are locked together
  * (`z_total = distanceM · 100`), so a given finish distance always falls on the
- * same stretch of tarmac — and the nominal one lands mid-corner, where you crest
- * into the flag with no warning. This finds the nearest run of straight road
+ * same stretch of tarmac. On the stone loop that can be mid-corner, where
+ * the flag is hard to see. This finds the nearest run of straight road
  * whose exit sits near the nominal finish and returns the distance that lands the
  * tape there instead, so the finish arch stands at the end of a straight you can
  * see all the way down. The shift is at most `maxShiftM`; if no straight is near
@@ -679,6 +604,8 @@ export interface Player {
   speed: number; // world units / second
   maxSpeed: number;
   lean: number; // -1..1 smoothed visual lean
+  hair: number; // -1..1 lateral sweep of the loose locks
+  hairVelocity: number;
   offRoad: boolean;
   // ---- powerslide (the OutRun drift) ----
   /**
@@ -700,6 +627,8 @@ export interface Player {
 }
 
 export interface DriveInput {
+  /** Analogue stick magnitude. Keyboard, touch and d-pad retain full lock. */
+  magnitude?: number;
   left: boolean;
   right: boolean;
   throttle: boolean;
@@ -839,6 +768,8 @@ export function createPlayer(maxSpeed = PLAYER_BASE_TOP_SPEED): Player {
     speed: 0,
     maxSpeed,
     lean: 0,
+    hair: 0,
+    hairVelocity: 0,
     offRoad: false,
     yaw: 0,
     slip: 0,
@@ -951,6 +882,19 @@ function updateDrift(player: Player, input: DriveInput, steerInput: number, spee
   }
 }
 
+/** Brake and counter-flick entries require deliberate steering. */
+export function driftIntent(steer: number): -1 | 0 | 1 {
+  return steer <= -0.38 ? -1 : steer >= 0.38 ? 1 : 0;
+}
+
+/** Keep a little momentum on release, without cancelling a live slide or
+ *  the outward force of a turn when the rider was steering into the bend. */
+export function releaseSteer(player: Player, previous: number, current: number): void {
+  if (previous !== 0 && current === 0 && !player.drifting && Math.sign(player.vx) === Math.sign(previous)) {
+    player.vx *= 0.2;
+  }
+}
+
 /**
  * Advance the player one step. Two handling regimes share one lateral model:
  *
@@ -975,12 +919,17 @@ export function updatePlayer(
 ): Segment {
   const seg = findSegment(track, player.z);
   const speedPct = player.speed / player.maxSpeed;
-  const steerInput = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const steerInput = (Number(input.right) - Number(input.left)) * clamp(input.magnitude ?? 1, 0, 1);
   // Where the bike is standing as this step BEGINS. (`player.offRoad` is only
   // refreshed further down, from the position this step is about to produce.)
   const onRoad = Math.abs(player.x) <= 1;
 
-  updateDrift(player, input, steerInput, speedPct, onRoad, dt, tuning);
+  // A small steering correction while slowing down must not kick the tail out.
+  // Slides have a direction even when the stick changes magnitude mid-turn.
+  const driftSteer = player.drifting
+    ? (Math.abs(steerInput) >= 0.15 ? Math.sign(steerInput) : 0)
+    : driftIntent(steerInput);
+  updateDrift(player, input, driftSteer, speedPct, onRoad, dt, tuning);
 
   // Steering acceleration scales with speed — no steering at a standstill. Once
   // the tyres have let go the bars go LIGHT: you are no longer steering with
@@ -1038,11 +987,25 @@ export function updatePlayer(
     ? clamp(player.driftDir * 0.85 + steerInput * 0.15, -1, 1)
     : clamp(steerInput * 0.55 + (player.vx / tuning.maxSteerVel) * 0.65, -1, 1);
   player.lean = approach(player.lean, leanTarget, 10, dt);
+  // The long locks trail the turn. Exact critically damped spring step
+  // keeps the secondary motion independent of display refresh rate.
+  const target = clamp(-player.lean * 1.18 - player.yaw * .29, -1, 1);
+  const omega = 14 + 8 * speedPct;
+  const decay = Math.exp(-omega * dt);
+  const error = player.hair - target;
+  const impulse = (player.hairVelocity + omega * error) * dt;
+  player.hair = target + (error + impulse) * decay;
+  player.hairVelocity = (player.hairVelocity - omega * impulse) * decay;
 
   return seg;
 }
 
 /** Convert internal speed units into a readable arcade km/h for the HUD. */
 export function speedKph(player: Player): number {
-  return (player.speed / player.maxSpeed) * 260;
+  // Base cruise reads 260. Keep the dial moving through a stacked boost
+  // without dropping backwards the moment a new speed limit takes effect.
+  const ratio = player.speed / PLAYER_BASE_TOP_SPEED;
+  if (ratio <= 1) return ratio * 260;
+  const maxBoost = BOOST_SPEED_MUL * SLING_SPEED_MUL * BEER_SPEED_MUL;
+  return 260 + 140 * clamp((ratio - 1) / (maxBoost - 1), 0, 1);
 }

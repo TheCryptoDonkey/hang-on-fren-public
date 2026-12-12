@@ -114,21 +114,21 @@ export function finishDistanceM(): number {
   return levelCount() * STAGE_M;
 }
 
-function activeKeyframes(): readonly Palette[] {
-  if (activeTour === 'world') return WORLD_KEYFRAMES;
-  if (activeTour === 'stone') return STONE_KEYFRAMES;
+function activeKeyframes(tour = activeTour): readonly Palette[] {
+  if (tour === 'world') return WORLD_KEYFRAMES;
+  if (tour === 'stone') return STONE_KEYFRAMES;
   return KEYFRAMES;
 }
 
-function activeStages(): readonly { name: string; roster: readonly string[] }[] {
-  if (activeTour === 'world') return WORLD_STAGES;
-  if (activeTour === 'stone') return STONE_STAGES;
+function activeStages(tour = activeTour): readonly { name: string; roster: readonly string[] }[] {
+  if (tour === 'world') return WORLD_STAGES;
+  if (tour === 'stone') return STONE_STAGES;
   return STAGES;
 }
 
-function activeKits(): readonly SceneryKit[] {
-  if (activeTour === 'world') return WORLD_SCENERY_KITS;
-  if (activeTour === 'stone') return STONE_SCENERY_KITS;
+function activeKits(tour = activeTour): readonly SceneryKit[] {
+  if (tour === 'world') return WORLD_SCENERY_KITS;
+  if (tour === 'stone') return STONE_SCENERY_KITS;
   return SCENERY_KITS;
 }
 
@@ -408,37 +408,37 @@ const STONE_KEYFRAMES: readonly Palette[] = [JURASSIC, MIRE, AMBER, PRIMAL, ERUP
 // lava run, the golden finale), so the roster itself tells you where you are.
 const STAGES: readonly { name: string; roster: readonly string[] }[] = [
   // 1 Amalfi — old-money Italian traffic and a holiday camper on the coast road.
-  { name: 'AMALFI COAST', roster: ['car-classic', 'car-van', 'car-camper'] },
+  { name: 'AMALFI COAST', roster: ['car-classic', 'car-ferrari', 'car-lambo', 'car-formula', 'car-roadster', 'car-camper', 'car-continental'] },
   // 2 Tropico Bay — beach campers and open-top cruisers; the red-helmet scooter
   // is the unique persistent Fren rival now, never anonymous traffic.
-  { name: 'TROPICO BAY', roster: ['car-camper', 'car-porsche', 'car-classic'] },
+  { name: 'TROPICO BAY', roster: ['car-camper', 'car-porsche', 'car-classic', 'car-roadster'] },
   // 3 Alpine Pass — coaches and the snow plough that keeps the pass open.
-  { name: 'ALPINE PASS', roster: ['car-bus', 'car-plough', 'car-bentley'] },
+  { name: 'ALPINE PASS', roster: ['car-bus', 'car-plough', 'car-alder', 'car-bentley'] },
   // 4 Desert Mesa — pickups, dune buggies and dusty beaters crossing the canyon.
   { name: 'DESERT MESA', roster: ['car-pickup', 'car-buggy', 'car-banger'] },
   // 5 Neon City — cabs, squad cars and a supercar tearing through the night.
-  { name: 'NEON CITY', roster: ['car-taxi', 'car-police', 'car-ferrari'] },
+  { name: 'NEON CITY', roster: ['car-taxi', 'car-police', 'car-ferrari', 'car-continental'] },
   // 6 Cherry Valley — tractors and country traffic through the blossom.
-  { name: 'CHERRY VALLEY', roster: ['car-tractor', 'car-classic', 'car-van'] },
+  { name: 'CHERRY VALLEY', roster: ['car-tractor', 'car-classic', 'car-van', 'car-roadster'] },
   // 7 Autumn Forest — campers and farm traffic on the woodland road.
   { name: 'AUTUMN FOREST', roster: ['car-camper', 'car-tractor', 'car-bentley'] },
   // 8 Salt Lake — record machines and buggies skating the flats.
-  { name: 'SALT LAKE', roster: ['car-buggy', 'car-porsche', 'car-lambo'] },
+  { name: 'SALT LAKE', roster: ['car-buggy', 'car-porsche', 'car-lambo', 'car-formula'] },
   // 9 Volcano Road — service jeeps and the fire truck standing by on the lava.
   { name: 'VOLCANO ROAD', roster: ['car-jeep', 'car-firetruck', 'car-banger'] },
   // 10 Golden Coast — a grand supercar field for the run home.
-  { name: 'GOLDEN COAST', roster: ['car-ferrari', 'car-lambo', 'car-porsche'] },
+  { name: 'GOLDEN COAST', roster: ['car-ferrari', 'car-lambo', 'car-formula', 'car-porsche', 'car-roadster', 'car-continental'] },
 ];
 
 const WORLD_STAGES: readonly { name: string; roster: readonly string[] }[] = [
   // W1 Old Manchester — city working traffic: buses, cabs, vans.
-  { name: 'OLD MANCHESTER', roster: ['car-bus', 'car-taxi', 'car-van'] },
+  { name: 'OLD MANCHESTER', roster: ['car-bus', 'car-taxi', 'car-van', 'car-alder'] },
   // W2 Old Prague — trams give way to coaches and stately machines on the cobbles.
   { name: 'OLD PRAGUE', roster: ['car-bus', 'car-classic', 'car-bentley'] },
   // W3 Old Mallorca — island holiday-makers: campers and cruisers on the terraces.
-  { name: 'OLD MALLORCA', roster: ['car-camper', 'car-porsche', 'car-classic'] },
+  { name: 'OLD MALLORCA', roster: ['car-camper', 'car-porsche', 'car-classic', 'car-roadster'] },
   // W4 Taj Mahal — a grand closing procession of coaches and tourers.
-  { name: 'TAJ MAHAL', roster: ['car-bus', 'car-bentley', 'car-ferrari'] },
+  { name: 'TAJ MAHAL', roster: ['car-bus', 'car-bentley', 'car-ferrari', 'car-continental', 'car-roadster'] },
 ];
 
 const STONE_STAGES: readonly { name: string; roster: readonly string[] }[] = [
@@ -483,13 +483,14 @@ export function resolveScenerySprite(name: string, kit: SceneryKit | undefined, 
   const slot = name.slice(5);
   if (slot === 'tree') return kit.trees[Math.floor(sceneryHash(seed) * kit.trees.length) % kit.trees.length];
   if (slot === 'accent') return kit.accent;
+  if (slot === 'landmark' && kit.landmark === 'prop-villa' && sceneryHash(seed) < .5) return 'prop-terrace';
   if (slot === 'landmark') return kit.landmark;
   return name;
 }
 
 const SCENERY_KITS: readonly SceneryKit[] = [
   // 1 AMALFI COAST — palms + cypress, rose verges, pastel villa.
-  { trees: ['prop-palm', 'prop-cypress'], accent: 'prop-flowers', landmark: 'prop-villa' },
+  { trees: ['prop-palm', 'prop-cypress', 'prop-stonepine', 'prop-palm', 'prop-cypress'], accent: 'prop-flowers', landmark: 'prop-villa' },
   // 2 TROPICO BAY — coconut palms, café parasols, thatched beach hut.
   { trees: ['prop-coconut', 'prop-palm'], accent: 'prop-parasol', landmark: 'prop-beachhut' },
   // 3 ALPINE PASS — snow firs, roadside lamps, timber chalet.
@@ -508,7 +509,7 @@ const SCENERY_KITS: readonly SceneryKit[] = [
   // 9 VOLCANO ROAD — charred dead trees, glowing lava rock.
   { trees: ['prop-deadtree'], accent: 'prop-deadtree', landmark: 'prop-lavarock' },
   // 10 GOLDEN COAST — the Amalfi kit again for the run home.
-  { trees: ['prop-palm', 'prop-cypress'], accent: 'prop-flowers', landmark: 'prop-villa' },
+  { trees: ['prop-palm', 'prop-cypress', 'prop-stonepine', 'prop-palm', 'prop-cypress'], accent: 'prop-flowers', landmark: 'prop-villa' },
 ];
 
 const WORLD_SCENERY_KITS: readonly SceneryKit[] = [
@@ -622,9 +623,9 @@ const STONE_TERRAIN: readonly Terrain[] = [
   { left: 'cliff', right: 'drop', cliffLight: '#4a3a34', cliffDark: '#342722', dropColor: '#c8401a', cliffHeight: 4600 },
 ];
 
-function activeTerrain(): readonly Terrain[] {
-  if (activeTour === 'world') return WORLD_TERRAIN;
-  if (activeTour === 'stone') return STONE_TERRAIN;
+function activeTerrain(tour = activeTour): readonly Terrain[] {
+  if (tour === 'world') return WORLD_TERRAIN;
+  if (tour === 'stone') return STONE_TERRAIN;
   return TERRAIN;
 }
 
@@ -683,7 +684,7 @@ function rgbToHex(r: number, g: number, b: number): string {
   return `#${c(r)}${c(g)}${c(b)}`;
 }
 
-function mixHex(a: string, b: string, t: number): string {
+export function mixHex(a: string, b: string, t: number): string {
   const [r1, g1, b1] = hexToRgb(a);
   const [r2, g2, b2] = hexToRgb(b);
   return rgbToHex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t);
@@ -755,6 +756,19 @@ const WORLD_BIOME_NAMES = ['manchester', 'prague', 'mallorca', 'tajmahal'] as co
 const STONE_BIOME_NAMES = ['jurassic', 'jurassic', 'jurassic', 'jurassic-night', 'jurassic-eruption'] as const;
 export type BiomeBackdrop = typeof BIOME_NAMES[number] | typeof WORLD_BIOME_NAMES[number] | typeof STONE_BIOME_NAMES[number];
 export type TimeOfDay = { a: BiomeBackdrop; b: BiomeBackdrop; t: number };
+
+/** A single region for the menu reel, independent of the last race's tour.
+ * The second horizon normally needed for a checkpoint dissolve may be unloaded. */
+export function previewRegion(tour: TourId, index: number) {
+  const biome = biomesOf(tour)[index];
+  return {
+    ...activeStages(tour)[index],
+    palette: activeKeyframes(tour)[index],
+    scenery: activeKits(tour)[index],
+    terrain: activeTerrain(tour)[index],
+    timeOfDay: { a: biome, b: biome, t: 0 },
+  };
+}
 
 /** The two horizon backdrops to crossfade at a distance, and the blend 0..1 —
  *  the same leg schedule as `paletteAt`, so art and colour turn over together. */

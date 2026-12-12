@@ -1,7 +1,7 @@
 {
   "name": "@thecryptodonkey/hang-on-fren",
   "version": "0.1.0",
-  "description": "Hang On, Fren - an endless Riviera Vespa road-tribute starring DNI. Grab roses, don't run out of time, don't wipe out.",
+  "description": "Hang On, Fren - a Riviera Vespa championship with five rivals, ghost races and daily time trials.",
   "type": "module",
   "private": true,
   "scripts": {
@@ -12,10 +12,12 @@
     "build:migrate": "vite build --config vite.migrate.config.ts",
     "build:napplet": "tsc --noEmit && vite build --config vite.napplet.config.ts",
     "test:napplet": "napplet-conformance ./dist-napplet",
+    "test:napplet:play": "node tools/napplet-smoke.mjs",
     "napplet:release": "npm run build:napplet && node tools/napplet-sync.mjs --check",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc --noEmit --project tsconfig.server.json",
     "test": "vitest run",
+    "test:championship": "node tools/championship-smoke.mjs",
     "test:qr": "node tools/qr-smoke.mjs",
     "gen:art": "node tools/gen-art.mjs"
   },

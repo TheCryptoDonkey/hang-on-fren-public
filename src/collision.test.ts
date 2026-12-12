@@ -99,7 +99,7 @@ describe('collision never crashes you into a car that has visibly cleared the bi
 
 describe('collision geometry is derived from the drawn sprite', () => {
   it('the hit half-width tracks each car sprite drawn width (single source of truth)', () => {
-    for (const sprite of ['car-classic', 'car-van', 'car-lambo', 'car-ferrari', 'car-porsche', 'car-bentley', 'car-banger', 'scooter-rival']) {
+    for (const sprite of ['car-classic', 'car-van', 'car-lambo', 'car-ferrari', 'car-porsche', 'car-bentley', 'car-continental', 'car-banger', 'scooter-rival']) {
       const drawnHalf = spriteWorldWidth(sprite) / 2;
       const hit = carHitHalfWidth(sprite);
       // hitbox is a touch tighter than the drawing (arcade generosity), never wider

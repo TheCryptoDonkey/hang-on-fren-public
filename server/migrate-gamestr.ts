@@ -22,7 +22,7 @@ import { finalizeEvent, getPublicKey } from 'nostr-tools/pure';
 import type { VerifiedEvent } from 'nostr-tools/core';
 import { nip19 } from 'nostr-tools';
 import { hexToBytes } from 'nostr-tools/utils';
-import { buildScoreEvent, GAME_ID, SCORE_KIND, type RunSummary } from '../src/scoring.js';
+import { buildScoreEvent, scoreLevelKey, GAME_ID, SCORE_KIND, type RunSummary } from '../src/scoring.js';
 import { DEFAULT_WRITE_RELAYS, GAMESTR_TEST_RELAY } from '../src/relays.js';
 import { cleanPlayerName, type ClaimInput } from './claim-rules.js';
 import { HISTORIC_SCORE_ROWS } from './historic-scores.js';
@@ -42,7 +42,7 @@ const RELAY_PUBLISH_ATTEMPTS = 3;
 const TEST_RELAY_WRITE_INTERVAL_MS = 21_000;
 const VERIFY_RETRY_MS = 15_000;
 const VERIFY_ATTEMPTS = 5;
-const NEW_D_FORMAT = new RegExp(`^${GAME_ID}:[0-9a-f]{64}:(10|[1-9])$`);
+const NEW_D_FORMAT = new RegExp(`^${GAME_ID}:[0-9a-f]{64}:(10|[1-9]|world-[1-4]|stone-[1-5]|daily-[0-9]{4}-[0-9]{2}-[0-9]{2}-1)$`);
 let lastTestRelayWriteAt = 0;
 
 interface PendingPublish {
@@ -168,7 +168,7 @@ const claimRows = await loadClaimRows();
 const rows: LoggedClaim[] = [...claimRows, ...HISTORIC_SCORE_ROWS];
 const best = new Map<string, LoggedClaim>();
 for (const row of rows) {
-  const key = `${row.pubkey}:${row.claim.level}`;
+  const key = `${row.pubkey}:${scoreLevelKey(row.claim.tour, row.claim.level, row.claim.started_at)}`;
   const current = best.get(key);
   if (!current || row.claim.score > current.claim.score) best.set(key, row);
 }
@@ -188,7 +188,7 @@ const legacy = Array.from(legacyById.values());
 
 let republished = 0;
 for (const { pubkey, claim } of best.values()) {
-  const d = `${GAME_ID}:${pubkey}:${claim.level}`;
+  const d = `${GAME_ID}:${pubkey}:${scoreLevelKey(claim.tour, claim.level, claim.started_at)}`;
   const targets = initialSnapshots
     .filter(snapshot => (snapshot.specFormat.get(d) ?? 0) < claim.score)
     .map(snapshot => snapshot.relay);
@@ -216,6 +216,8 @@ for (const { pubkey, claim } of best.values()) {
     playerName: cleanPlayerName(claim.player_name) ?? undefined,
     playerMode: claim.player_mode === 'nostr' ? 'nostr' : 'guest',
     level: claim.level,
+    tour: claim.tour,
+    startedAt: claim.started_at,
     siteUrl: SITE_URL,
     btcBlock: claim.btc_block,
     btcUsdCents: claim.btc_usd_cents,
@@ -332,6 +334,9 @@ async function fetchRelaySnapshots(): Promise<RelaySnapshot[]> {
     for (const event of events) {
       const d = tagOf(event, 'd') ?? '';
       if (!NEW_D_FORMAT.test(d)) continue;
+      // A pre-split World event occupies a numeric Grand address. It cannot
+      // satisfy either the Grand best or the new World address.
+      if (tagOf(event, 'tour') === 'world' && !d.includes(':world-')) continue;
       const score = Number(tagOf(event, 'score')) || 0;
       if (score > (specFormat.get(d) ?? 0)) specFormat.set(d, score);
     }
@@ -431,7 +436,7 @@ async function verifyHistoricBests(historic: Map<string, LoggedClaim>): Promise<
     missing = [];
     for (const snapshot of snapshots) {
       for (const { pubkey, claim } of historic.values()) {
-        const d = `${GAME_ID}:${pubkey}:${claim.level}`;
+        const d = `${GAME_ID}:${pubkey}:${scoreLevelKey(claim.tour, claim.level, claim.started_at)}`;
         const publishedScore = snapshot.specFormat.get(d) ?? 0;
         if (publishedScore < claim.score) {
           missing.push(`${snapshot.relay} lacks ${d} score=${claim.score} (has ${publishedScore})`);

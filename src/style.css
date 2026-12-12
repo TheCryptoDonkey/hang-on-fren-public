@@ -261,9 +261,8 @@ body[data-phase="victory"] #support-btn {
   animation: supportPulse 1.7s ease-in-out infinite;
 }
 
-/* Phone landscape: on the win screen the cast stands centre-bottom, so the
- * button moves to the corner and slims down rather than cover them. */
-@media (orientation: landscape) and (max-height: 500px) {
+/* Leave the centre clear for the finish portrait. */
+@media (orientation: landscape) {
   body[data-phase="victory"] #support-btn {
     left: auto;
     right: max(14px, env(safe-area-inset-right));
@@ -288,14 +287,11 @@ body.donate-open #support-btn { display: none; }
  * its heading, QR and padding would still double-tap-zoom on iOS. pan-y keeps
  * the card scrollable on short screens while stripping the zoom gestures. */
 #donate-overlay,
-#donate-overlay *,
-#v4v-overlay,
-#v4v-overlay * {
+#donate-overlay * {
   touch-action: pan-y;
 }
 
-#donate-overlay,
-#v4v-overlay {
+#donate-overlay {
   position: fixed;
   inset: 0;
   z-index: 40;
@@ -307,78 +303,7 @@ body.donate-open #support-btn { display: none; }
   backdrop-filter: blur(5px);
   overflow-y: auto;
 }
-#donate-overlay[hidden],
-#v4v-overlay[hidden] { display: none; }
-
-/* Phone landscape: the stacked card is about 620px tall on a 375 to 390px
- * screen, which left I PAID and NEXT TIME below the fold with no cue to scroll.
- * Same content in the same order, laid out in two columns: QR on the left,
- * everything else on the right, the two answers side by side. */
-@media (orientation: landscape) and (max-height: 500px) {
-  #v4v-overlay { padding-top: max(10px, env(safe-area-inset-top)); padding-bottom: max(10px, env(safe-area-inset-bottom)); }
-  #v4v-overlay .donate-card { width: min(700px, 100%); padding: 14px 18px; }
-  #v4v-ask {
-    display: grid;
-    grid-template-columns: auto 1fr 1fr;
-    column-gap: 16px;
-    align-items: center;
-  }
-  #v4v-ask[hidden] { display: none; }
-  #v4v-ask > * { grid-column: 2 / 4; min-width: 0; }
-  #v4v-ask .donate-qr { grid-column: 1; grid-row: 1 / span 6; width: min(190px, 44vh); margin: 0; padding: 10px; }
-  #v4v-ask h2 { font-size: 22px; }
-  #v4v-ask .donate-sub { margin: 3px 0 8px; font-size: 13px; }
-  #v4v-ask .v4v-bless { margin: 0 0 8px; font-size: 12px; }
-  #v4v-ask .donate-addr { margin: 0 0 8px; padding: 8px 12px; }
-  #v4v-ask .donate-links-row { margin: 0 0 8px; }
-  #v4v-ask .donate-link { padding: 9px 12px; }
-  #v4v-ask #v4v-paid { grid-column: 2; margin: 0; padding: 11px 12px; }
-  #v4v-ask #v4v-later { grid-column: 3; padding: 11px 12px; align-self: stretch; }
-  /* The art takes what the heading, two lines and the button leave of the screen. */
-  #v4v-thanks .v4v-thanks-img { width: auto; height: min(calc(100vh - 226px), 170px); margin: 8px auto; }
-}
-
-.v4v-thanks-img {
-  width: min(60vw, 260px);
-  height: auto;
-  border-radius: 12px;
-  margin: 12px auto;
-  display: block;
-}
-.v4v-bless {
-  margin: 0 0 14px;
-  color: #ffd23f;
-  font-size: clamp(12px, 3.2vmin, 14px);
-  font-weight: 800;
-  letter-spacing: 0.04em;
-}
-.v4v-primary {
-  width: 100%;
-  margin: 0 0 10px;
-  padding: 13px 14px;
-  border: none;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #ffe27a, #ffcc33);
-  color: #0a1a12;
-  font-family: inherit;
-  font-size: 16px;
-  font-weight: 900;
-  letter-spacing: 0.06em;
-  cursor: pointer;
-}
-.v4v-ghost {
-  width: 100%;
-  padding: 10px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
-  color: #eaf6ef;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  cursor: pointer;
-}
+#donate-overlay[hidden] { display:none; }
 
 .donate-card {
   position: relative;
@@ -527,3 +452,204 @@ body.donate-open #support-btn { display: none; }
   cursor: pointer;
 }
 #donate-close:active { background: rgba(255, 255, 255, 0.2); }
+
+/* The pit boards stay at native CSS resolution, independent of the adaptive road buffer. */
+.cabinet {
+  --mint: #85fada;
+  --yellow: #ffdb53;
+  --navy: #071d2a;
+  --gap: clamp(9px,1.95vh,28px);
+  --key: clamp(42px,6.25vh,90px);
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(10px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));
+  color: #f6fdff;
+  font-size: clamp(14px,2.2vmin,38px);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.cabinet[hidden], .cabinet [hidden] { display:none !important; }
+.cabinet button {
+  cursor: pointer;
+  color: inherit;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-weight: 800;
+  min-width: 0;
+  border-radius: .48em;
+  transition: color .12s, background-color .12s, transform .12s;
+}
+.cabinet button:disabled { cursor: default; }
+.cabinet button:focus-visible, #support-btn:focus-visible,
+#donate-overlay :focus-visible { outline: 3px solid white; outline-offset: 2px; }
+.cabinet button:active:not(:disabled) { transform: translateY(2px); }
+#lobby {
+  background: linear-gradient(90deg,#021c3490,transparent 46%,#031424c9),linear-gradient(0deg,#031528bf,transparent 40%);
+  justify-content: flex-end;
+  padding-right: max(6vw,env(safe-area-inset-right));
+}
+.brand { position: absolute; top: 8vh; left: 6vw; text-align:left; transform:rotate(-5deg); }
+.ribbon,.panel-heading { letter-spacing:.14em; font-weight:900; font-size:.82em; }
+.ribbon { font-size:min(.8em,1.57vw); display:inline-block; color:var(--navy); background:var(--mint); padding:.45em 1.1em; transform:skew(-10deg); }
+#logo {
+  display:block; text-align:left; font: italic 1000 min(8vw,13vh)/.88 Impact, 'Arial Black', sans-serif;
+  letter-spacing:-.012em; word-spacing:.045em; margin-top:.1em; color:#fff8e1;
+  -webkit-text-stroke:.055em var(--navy); paint-order:stroke fill;
+  text-shadow:.04em .06em 0 var(--navy), .045em .095em 0 #ed5435, .08em .13em .1em #041d32b3;
+}
+#logo span { color:var(--yellow); font-size:1.43em; }
+.race-panel {
+  width: min(92vw, 35em);
+  max-height: 100%;
+  padding: 1.55em;
+  border: 1px solid #93e0e75c;
+  border-radius: 1.15em;
+  border-top: .26em solid var(--mint);
+  background: linear-gradient(140deg, #11394afc,#061725f7 72%);
+  box-shadow: 0 1em 3em #00172582;
+  overflow: auto;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+}
+.race-panel, #pit-garage, #pit-boards { display:flex; flex-direction:column; gap: var(--gap); }
+.race-panel > * { flex-shrink:0; }
+#lobby .race-panel { width:min(46vw,34em); margin-top:3vh; max-height:85vh; }
+.panel-heading { display:flex; align-items:center; justify-content:space-between; color:var(--mint); }
+#race-index { color:#a9c9da; }
+.tour-row { display:grid; grid-template-columns:var(--key) 1fr var(--key); align-items:center; gap:5px; }
+.tour-row button, #close-pit { background:#b7edff14; height:var(--key); color:var(--yellow); }
+.tour-row button { font: bold 2em/1 Arial; border-radius:.2em; }
+.cabinet h1 { font: italic 1000 2.15em/1.1 'Arial Black',Arial,sans-serif; text-transform:uppercase; letter-spacing:-.045em; }
+#race-name { font-size: clamp(18px, min(2.6vw,4.35vh),84px); }
+#race-length, #result-best { color:var(--yellow); font-weight:800; margin-top:.22em; letter-spacing:.03em; }
+#race-desc, #mode-detail, #board-caption, #pit-hint, #paint-goal, #result-status, #share-disclosure { color:#c0dfed; font-size:.94em; }
+#race-desc { min-height:1.2em; overflow-wrap:anywhere; }
+.race-tabs,.pit-actions { display:flex; align-items:stretch; gap:.35em; }
+.race-tabs button,.pit-actions button,#ghost-toggle {
+  flex:1; min-height:var(--key); background:#20445599; border:1px solid #94bcca4f;
+  line-height:1.12; font-size:.94em; padding:.35em .15em;
+}
+.race-tabs button[aria-pressed="true"] { color:var(--navy); background:var(--mint); border-color:transparent; }
+#difficulty button[aria-pressed="true"] { background:#fff6d6; }
+#difficulty button:disabled[aria-pressed="false"] { opacity:.5; }
+#mode-detail { font-size:.88em; margin-top:-.3em; }
+.cabinet .launch {
+  height: calc(var(--key) * 1.32);
+  border-radius:.38em; color:#122333;
+  background:linear-gradient(120deg, #ffe774, #ffc439);
+  box-shadow: inset 0 -4px #db8329;
+  font: italic 1000 1.55em/1 'Arial Black',Arial,sans-serif;
+  text-transform:uppercase; letter-spacing:-.03em; width:100%;
+}
+.launch:after { content:'  ››'; letter-spacing:-.08em; }
+.launch:disabled { filter:grayscale(1); }
+.pit-actions button { background:none; color:#e0f6ff; border-color:transparent; }
+.driver { position:absolute; bottom:7vh; left:6vw; text-align:left; max-width:38vw; }
+#identity { padding:.7em 1em; background:#041a2ae6; color:var(--mint); font-size:.95em; border:1px solid #89ecd97a; }
+#menu-tip { margin-top:.7em; text-shadow:0 2px 4px #000; font-weight:bold; }
+#title-notice { position:absolute; bottom:1vh; left:50%; transform:translateX(-50%); color:var(--mint); padding:.65em 1em; background:#051e30; border-radius:.5em; width:max-content; max-width:96%; }
+#paddock { background:#021523de; z-index:35; }
+#close-pit { width:var(--key); font-size:1.2em; }
+.preview { display:flex; align-items:center; justify-content:center; gap:1.4em; }
+#paint-preview { height:min(24vh,12em); width:auto; background:radial-gradient(ellipse closest-side,#83fae344,transparent); }
+#paints button { position:relative; background:var(--paint); border:3px solid #071d2a; color:var(--navy); }
+#paints button[aria-pressed=true] { outline:2px solid white; }
+#paints button.locked:after { content:'×'; font-size:1.3em; }
+#pit-guide dl { display:grid; grid-template-columns:auto 1fr; text-align:left; margin:1em 0; gap:.75em 1em; }
+#pit-guide dt, #result-reward { font-weight:900; color:var(--mint); }
+#board-list { display:grid; gap:.25em; }
+#board-list div { display:flex; justify-content:space-between; padding:.5em .75em; background:#b1e6ff0d; font-weight:800; }
+#board-list strong { color:var(--yellow); }
+#results .race-panel { border-color: #ffda53; }
+#result-score { font:italic 1000 3.5em/.95 'Arial Black',Arial,sans-serif; color:var(--yellow); }
+#result-best { color:var(--mint); font-size:.9em; }
+#result-stats { line-height:1.5; white-space:pre-line; padding:.6em 0; border-block:1px solid #a0dcff36; }
+#result-status,#share-disclosure { font-size:.8em; overflow-wrap:anywhere; }
+#result-status { min-height:1.15em; }
+#patron { width:100%; margin-top:.5em; }
+body[data-phase=gameover][data-naming=""] #support-btn { left:auto; right:12px; top:12px; bottom:auto; transform:none; animation:none; }
+@media (hover:hover) {
+  .cabinet button:hover:not(:disabled) { background-color:#29576a; color:white; }
+  .cabinet .launch:hover:not(:disabled) { filter:brightness(1.09); color:var(--navy); }
+}
+@media (max-aspect-ratio: 11/10) {
+  #lobby { padding-right: max(12px,env(safe-area-inset-right)); align-items:flex-end; justify-content:center; }
+  .brand { top: max(4vh, env(safe-area-inset-top)); left:6vw; }
+  #logo { font-size:min(12vw,7vh); }
+  .ribbon { display:none; }
+  #lobby .race-panel { width:min(96vw,34em); margin:0 0 7vh; max-height:71vh; }
+  #race-name { font-size:min(6vw,3.6vh); }
+  .driver { bottom:max(1.1vh,env(safe-area-inset-bottom)); left:0; width:100%; max-width:none; text-align:center; }
+  #menu-tip { display:none; }
+  #results { padding-top:64px; }
+}
+@media (max-height:690px), (max-width:500px) {
+  .cabinet { --gap:clamp(6px,1.3vh,11px); --key:clamp(36px,6vh,48px); }
+  .race-panel { padding:1em; }
+  #result-score { font-size:2.7em; }
+}
+@media (orientation:landscape) and (max-height:560px) {
+  .cabinet { --gap:clamp(4px,1.7vh,9px); --key:clamp(30px,9.8vh,42px); font-size:clamp(12px,3.4vh,16px); }
+  #lobby { padding-right:max(12px,env(safe-area-inset-right)); }
+  #lobby .race-panel { max-height:100%; width:min(56vw,37em); margin:0; }
+  .race-panel { padding:.72em 1em; }
+  .brand,.driver { left:max(3vw,env(safe-area-inset-left)); }
+  .brand { top:15vh; }
+  #logo { font-size:7vw; }
+  .driver { bottom:4vh; }
+  #menu-tip { font-size:.9em; }
+  body[data-phase=title] #support-btn,body[data-phase=gameover][data-naming=""] #support-btn { left:max(3vw,env(safe-area-inset-left)); right:auto; top:5px; padding:5px 10px; font-size:12px; }
+  #results { justify-content:flex-end; }
+  #results .race-panel { width: min(75vw,42em); }
+  #result-title { font-size:1.45em; }
+  #result-score { font-size:2em; }
+  #result-stats { padding:.2em; line-height:1.2; }
+  #board-list div { padding:.26em .6em; }
+  #pit-guide dl { margin:.4em 0; gap:.34em .8em; }
+}
+
+/* Finish line and the regional medal book */
+#share-disclosure:empty { display:none; }
+#duels { display:flex; gap:.36em; }
+#duels div { flex:1; padding:.34em 0; background:#9fe9ff10; border-top:.22em solid; font-size:.86em; }
+#duels strong { display:block; }
+#medal-list { display:grid; grid-template-columns:1fr 1fr; gap:.4em; margin:1em auto; }
+#medal-list div { padding:.62em .35em; font-size:.94em; background:#aeeaff0c; border-radius:.4em; color:#c0dfed; }
+#medal-list strong { display:block; font-size:.93em; color:white; }
+#medal-list .earned { background:#ffe17220; }
+#medal-list .earned strong { color:var(--yellow); }
+#pit-medals p { font-size:.9em; color:var(--mint); }
+#change-rider { overflow-wrap:anywhere; }
+#equip:disabled::after { content:none; }
+#logo { letter-spacing:.015em; }
+.cabinet #logo:hover { background:none; }
+@media (prefers-reduced-motion:no-preference) {
+  @keyframes pit-entry { from { opacity:0; translate:0 10px; } }
+  .race-panel { animation:pit-entry .18s ease-out both; }
+}
+@media (orientation:portrait) {
+  #mobile-controls { --control-size:clamp(49px,16vw,80px); }
+}
+@media (max-width:500px) {
+  #medal-list div { padding:.5em .2em; font-size:.84em; }
+}
+@media (orientation:landscape) and (max-height:560px) {
+  #results .race-panel { gap:clamp(3px,1.35vh,7px); padding:.66em 1em; }
+  #medal-list { gap:.28em; margin:.5em 0; }
+  #medal-list div { padding:.18em 0; font-size:.84em; }
+  #pit-medals h1, #board-title { font-size:1.35em; }
+  #board-list div { padding:.14em .6em; }
+  #board-list { gap:.1em; }
+}
+@media (orientation:landscape) and (max-width:740px) {
+  body[data-phase=gameover][data-naming=""] #support-btn {
+    max-width:18vw; line-height:1.1; font-size:11px; padding:.4em;
+  }
+  #results .race-panel { gap:3px; }
+  #duels div { padding:0; }
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildTrack, buildStoneTrack, decorateTrack, findSegment, createPlayer, updatePlayer, resetDrift, enclosureAt, dashTailCover, ROAD, DEFAULT_TUNING, TIGHT_CURVE_THRESHOLD } from './road.js';
+import { buildTrack, buildStoneTrack, decorateTrack, findSegment, createPlayer, updatePlayer, resetDrift, enclosureAt, dashTailCover, speedKph, BOOST_SPEED_MUL, SLING_SPEED_MUL, BEER_SPEED_MUL, ROAD, DEFAULT_TUNING, TIGHT_CURVE_THRESHOLD } from './road.js';
 import type { DriveInput, Player, Segment, Track } from './road.js';
 
 describe('road', () => {
@@ -206,16 +206,9 @@ function atSpeed(_track: Track, pct: number): Player {
  * A synthetic constant-radius right-hander: every segment bends the same way,
  * for as long as the slide needs.
  *
- * The powerslide tests deliberately do NOT run on the real track. The authored
- * road is all esses and transitions — its longest genuinely UNBROKEN right-hand
- * stretch is about 129 segments, under three seconds at racing speed, and a
- * naive "still turning right 120 segments later" scan happily lands in the
- * middle of an S-bend that reverses hard in between. A drift tested there stops
- * measuring the handling model and starts measuring the corner flipping under
- * it — and it would silently break again the next time anyone re-authors the
- * track. What is under test here is the PHYSICS, so the physics gets a test bed
- * that holds still. (It also loops seamlessly: every segment is identical, so
- * wrapping `player.z` is invisible.)
+ * Keep handling tests independent of the authored road. A bend can reverse
+ * mid-slide, and then the test would measure the change in curvature rather
+ * than the rider's steering. A constant-radius loop keeps the load steady.
  */
 function constantBend(curve: number, count = 2000): Track {
   const segments: Segment[] = [];
@@ -557,4 +550,19 @@ describe('turbo lane dashes', () => {
   it('clamps boost above 1', () => {
     expect(dashTailCover(n + 1, 5)).toBe(dashTailCover(n + 1, 1));
   });
+});
+
+it('shows a rising speed through turbo, slingshot and stacked boosts', () => {
+  const player = createPlayer();
+  player.speed = player.maxSpeed;
+  expect(speedKph(player)).toBe(260);
+  let previous = 260;
+  for (const boost of [BOOST_SPEED_MUL, SLING_SPEED_MUL, BEER_SPEED_MUL]) {
+    player.maxSpeed *= boost;
+    expect(speedKph(player)).toBe(previous);
+    player.speed = player.maxSpeed;
+    expect(speedKph(player)).toBeGreaterThan(previous);
+    previous = speedKph(player);
+  }
+  expect(previous).toBeCloseTo(400);
 });

@@ -98,6 +98,30 @@ describe('scoring', () => {
     expect(ev.tags).toContainEqual(['ended_by', 'finish']);
   });
 
+  it('keeps the original numeric address exclusively for Grand Tour scores', () => {
+    const summary = summarise(createScore(), 300, 'finish');
+    const world = buildScoreEvent(summary, 'fren', { tour: 'world', level: 4 });
+    expect(world.tags).toContainEqual(['d', 'hangonfren:fren:world-4']);
+    expect(world.tags).toContainEqual(['tour', 'world']);
+    expect(world.tags.some(([key]) => key === 'day')).toBe(false);
+    expect(world.content).toContain('600B World Tour');
+    expect(buildScoreEvent(summary, 'fren', { level: 4 }).tags).toContainEqual(['d', 'hangonfren:fren:4']);
+  });
+
+  it('addresses a daily by UTC run start, never by submission time', () => {
+    const summary = summarise(createScore(), 54, 'finish');
+    const start = Date.parse('2026-12-31T23:59:59.999Z');
+    const run = buildScoreEvent(summary, 'fren', { tour: 'daily', startedAt: start });
+    expect(run.tags).toContainEqual(['d', 'hangonfren:fren:daily-2026-12-31-1']);
+    expect(run.tags).toContainEqual(['day', '2026-12-31']);
+    expect(run.tags).toContainEqual(['tour', 'daily']);
+    expect(run.tags).toContainEqual(['level', '1']);
+    expect(run.content).toContain('Daily Sprint');
+    const next = buildScoreEvent(summary, 'fren', { tour: 'daily', startedAt: start + 1 });
+    expect(next.tags).toContainEqual(['d', 'hangonfren:fren:daily-2027-01-01-1']);
+    expect(() => buildScoreEvent(summary, 'fren', { tour: 'daily' })).toThrow('invalid_daily_start');
+  });
+
   it('namespaces the stone tour so it never mixes with road scores', () => {
     const s = createScore();
     addDistance(s, 21_000, 200);
@@ -110,7 +134,7 @@ describe('scoring', () => {
     expect(ev.content).toContain('600 BILLION YEARS BC');
     // A regular tour now — the old secret-level tag is gone.
     expect(ev.tags.some(t => t[0] === 't' && t[1] === 'secret')).toBe(false);
-    // Road tours keep the plain level key (and existing events' addresses).
+    // Grand Tour keeps the plain level key (and existing events' addresses).
     const road = buildScoreEvent(sum, 'abc123', { runId: 'run-1', level: 1, tour: 'grand' });
     expect(road.tags).toContainEqual(['d', 'hangonfren:abc123:1']);
     expect(road.tags).toContainEqual(['tour', 'grand']);

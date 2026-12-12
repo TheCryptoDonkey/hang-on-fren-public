@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no" />
   <meta name="theme-color" content="#0a2a3a" />
-  <meta name="description" content="Hang On, Fren - an endless Riviera Vespa road-tribute starring DNI. Grab roses, don't run out of time, don't wipe out." />
+  <meta name="description" content="Hang On, Fren - a Riviera Vespa championship starring DNI. Grab roses, don't run out of time, don't wipe out." />
   <meta property="og:title" content="Hang On, Fren" />
-  <meta property="og:description" content="An endless Riviera Vespa road-tribute starring DNI." />
+  <meta property="og:description" content="Race five rivals across ten regions or ride the Daily Fren." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Hang On, Fren" />
@@ -19,6 +19,93 @@
 </head>
 <body>
   <canvas id="game" width="1280" height="720" aria-label="Hang On, Fren game"></canvas>
+  <main id="lobby" hidden class="cabinet">
+    <div class="brand">
+      <div class="ribbon">DNI &nbsp; / &nbsp; 600 BILLION SCOOTER CLUB</div>
+      <button id="logo" aria-label="Hang On, Fren — quick start 600B Years BC">HANG ON,<br><span>FREN</span></button>
+    </div>
+    <section class="race-panel">
+      <div class="panel-heading"><span>600 000 000 000</span><span id="race-index"></span></div>
+      <div class="tour-row">
+        <button id="prev-tour" aria-label="Previous tour">‹</button>
+        <div aria-live="polite"><h1 id="race-name"></h1><div id="race-length"></div></div>
+        <button id="next-tour" aria-label="Next tour">›</button>
+      </div>
+      <div id="race-desc"></div>
+      <div class="race-tabs" aria-label="Choose a tour">
+        <button data-race="grand">Grand</button><button data-race="world">World</button>
+        <button data-race="stone">600B BC</button><button data-race="daily">Daily</button>
+      </div>
+      <div class="race-tabs" id="difficulty" aria-label="Difficulty">
+        <button data-mode="0">Cruise</button><button data-mode="1">Classic</button><button data-mode="2">Degen</button>
+      </div>
+      <span id="mode-detail"></span>
+      <button class="launch" id="ride">Ride now</button>
+      <div class="pit-actions">
+        <button id="garage">Garage</button><button id="boards">Standings</button><button id="guide">How to ride</button>
+      </div>
+    </section>
+    <div class="driver">
+      <button id="identity"></button>
+      <div id="menu-tip"></div>
+    </div>
+    <output id="title-notice" hidden></output>
+  </main>
+  <section id="results" hidden class="cabinet">
+    <div class="race-panel">
+      <div class="panel-heading"><span id="result-tour"></span><span id="result-rank"></span></div>
+      <h1 id="result-title"></h1>
+      <div id="result-score"></div>
+      <div id="result-best"></div>
+      <div id="result-stats"></div>
+      <div id="result-goal"></div>
+      <div id="duels" hidden></div>
+      <div id="result-reward" hidden></div>
+      <div id="result-status" role="status"></div>
+      <button class="launch" id="retry">Ride again</button>
+      <div class="pit-actions">
+        <button id="menu">Tours</button><button id="challenge">Race a Fren</button><button id="share">Race card</button>
+      </div>
+      <small id="share-disclosure"></small>
+    </div>
+  </section>
+  <section id="paddock" hidden class="cabinet" aria-label="Rider menu" role="dialog" aria-modal="true">
+    <div class="race-panel">
+      <div class="panel-heading"><span id="pit-heading"></span><button id="close-pit" aria-label="Close">✕</button></div>
+      <div id="pit-garage" hidden>
+        <div class="preview"><canvas width="300" height="310" id="paint-preview"></canvas>
+          <div><h1 id="paint-name"></h1><p id="paint-goal"></p></div>
+        </div>
+        <div id="paints" class="race-tabs"></div>
+        <button class="launch" id="equip"></button>
+        <div class="pit-actions"><button id="medals"></button><button id="ghost-toggle"></button><button id="change-rider" hidden></button></div>
+      </div>
+      <div id="pit-medals" hidden>
+        <h1>Grand Tour</h1>
+        <div id="medal-list"></div>
+        <p>Reach each gate with its goal complete. Collect all ten medals to unlock Glacier paint.</p>
+      </div>
+      <div id="pit-boards" hidden>
+        <h1 id="board-title"></h1>
+        <div class="race-tabs" id="board-tabs">
+          <button id="local-board">Local</button><button id="online-board" hidden>Gamestr</button><button id="week-board">My week</button><button id="weekly-board" hidden>Cup</button><button id="legacy-board">Archive</button>
+        </div>
+        <div id="board-list"></div><div id="board-caption"></div>
+      </div>
+      <div id="pit-guide" hidden>
+        <h1>Own the road</h1>
+        <dl>
+          <dt>Steer</dt><dd>Automatic throttle. Use ← →, the left stick or the arrows on screen.</dd>
+          <dt>Brake</dt><dd>Space, a trigger or SLOW. Pause with Esc, Start or Ⅱ.</dd>
+          <dt>Survive</dt><dd>Petrol adds 21s. Roses give 8s and turbo. Chain clean passes to earn up to 2× points.</dd>
+          <dt>Slingshot</dt><dd>Slip in behind traffic. When the gauge lights up, pull out to boost past.</dd>
+          <dt>Drift</dt><dd>Brake into a turn or flick out and back. Countersteer to tighten the line, then release to bank the points.</dd>
+          <dt>Win</dt><dd>Beat three rivals and finish the Grand Tour to take the cup.</dd>
+        </dl>
+      </div>
+      <div id="pit-hint"></div>
+    </div>
+  </section>
   <div id="mobile-controls" aria-label="Touch controls">
     <div class="mobile-control-cluster mobile-control-cluster--left">
       <button class="mobile-control-button" type="button" data-touch-control="left" aria-label="Steer left">←</button>
@@ -82,39 +169,8 @@
         <a class="donate-link" href="https://geyser.fund/project/forgesworn?hero=geyserannually1" target="_blank" rel="noopener">Geyser</a>
         <a class="donate-link" href="https://ko-fi.com/brays" target="_blank" rel="noopener">Ko-fi</a>
       </div>
-      <p class="donate-foot">Optional — and separate from your score.</p>
-    </div>
-  </div>
-
-  <!-- Value-for-value interstitial: shown between the title screen and the
-       run. Patrons ride blessed — HODL shield + nitro at launch, for 24h. -->
-  <div id="v4v-overlay" hidden role="dialog" aria-modal="true" aria-label="Value for value">
-    <div class="donate-card" role="document">
-      <div id="v4v-ask">
-        <h2>VALUE FOR VALUE</h2>
-        <p id="v4v-nudge" class="donate-sub"></p>
-        <div class="donate-qr">
-          <img src="%BASE_URL%qr-lightning.svg" alt="Lightning address QR code" width="200" height="200" />
-        </div>
-        <p class="v4v-bless">🙏 PATRONS RIDE BLESSED — HODL SHIELD + NITRO AT LAUNCH</p>
-        <button id="v4v-addr" class="donate-addr" type="button" aria-label="Copy Lightning address">
-          <span class="donate-addr-text">profusemeat89@walletofsatoshi.com</span>
-          <span class="donate-copy-label">TAP TO COPY · OPENS WALLET</span>
-        </button>
-        <div class="donate-links-row">
-          <a class="donate-link" href="https://geyser.fund/project/forgesworn?hero=geyserannually1" target="_blank" rel="noopener">Geyser</a>
-          <a class="donate-link" href="https://ko-fi.com/brays" target="_blank" rel="noopener">Ko-fi</a>
-        </div>
-        <button id="v4v-paid" class="v4v-primary" type="button">I PAID</button>
-        <button id="v4v-later" class="v4v-ghost" type="button">NEXT TIME</button>
-      </div>
-      <div id="v4v-thanks" hidden>
-        <h2>THANK YOU, FREN</h2>
-        <img src="%BASE_URL%memes/donkey-thankz.webp" class="v4v-thanks-img" alt="THANKZ" />
-        <p class="donate-sub">FROM THECRYPTODONKEY · SATS APPRECIATED</p>
-        <p class="v4v-bless">🙏 BLESSING ARMED — HODL SHIELD + NITRO AT LAUNCH · 24H</p>
-        <button id="v4v-start" class="v4v-primary" type="button">START THE RIDE</button>
-      </div>
+      <button id="patron" type="button" class="donate-link">I tipped · Unlock rose gold for 24 hours</button>
+      <p class="donate-foot">Optional. Paint changes appearance only.</p>
     </div>
   </div>
 

@@ -2,6 +2,7 @@
 // distance/district marker, and transient rose / combo / overtake popups. Drawn
 // over the scene each frame. (There are no lives — the clock is the only limit.)
 
+import type { SpriteImage } from './sprites.js';
 import { formatTime } from './util.js';
 
 export interface Popup {
@@ -33,9 +34,13 @@ export interface HudState {
   gear: number; // 1-based
   distanceM: number;
   roseStreak: number;
+  rose?: SpriteImage | null;
+  turbo?: number;
+  gate?: SpriteImage | null;
   level: number; // 1-based current level
   levels: number; // total levels in the journey
-  region: string; // current region name
+  region: string;
+  goal?: string; // current region name
   shield: boolean; // HODL shield held (absorbs one wipeout)
   drifting: boolean;
   driftSlip: number; // 0..1 how far the slide is hung out — how close to spinning
@@ -45,9 +50,12 @@ export interface HudState {
   flowMultiplier: number;
   /** Positive means the Fren is ahead; null after the opening showdown. */
   rivalGapM: number | null;
+  rivalName?: string;
+  rivalFinish?: number;
+  checkpoint?: string;
+  checkpointDetail?: string;
+  ghostGap?: number;
   rivalIntro: number;
-  rivalResult: { won: boolean; deltaS: number } | null;
-  rivalResultTime: number;
   popups: Popup[];
   /** The one large banner (WIPEOUT, TURBO!), or null. Drawn centred, over the popups. */
   banner?: Banner | null;
@@ -448,18 +456,19 @@ export function drawHud(ctx: CanvasRenderingContext2D, w: number, h: number, s: 
   label(ctx, 'score-label', 'SCORE', 700, 18 * u, GOLD, 'right', w - 24 * u, 30 * u, u);
   // The score moves nearly every frame, so a cached sprite would only be
   // rebuilt every frame: this one value is stroked live.
+  const scoreSize = Math.min(34 * u, (w / 2 - 74 * u) / 4.8);
   liveOutlined(
-    ctx, Math.floor(s.score).toLocaleString('en-GB'), `800 ${34 * u}px ${FACE}`, '#ffffff',
-    outlineWidth(34 * u, u), 'right', w - 24 * u, 64 * u,
+    ctx, Math.floor(s.score).toLocaleString('en-GB'), `800 ${scoreSize}px ${FACE}`, '#ffffff',
+    outlineWidth(scoreSize, u), 'right', w - 24 * u, 64 * u,
   );
   label(ctx, 'hi', `HI  ${Math.floor(s.hiScore).toLocaleString('en-GB')}`, 700, 15 * u, MINT, 'right', w - 24 * u, 88 * u, u);
 
   // --- FREN FLOW (top-left) ---
   const flowX = 20 * u;
   const flowY = 18 * u;
-  const flowW = Math.min(190 * u, w * 0.38);
+  const flowW = Math.min(198 * u, w * 0.34);
   const flowH = 13 * u;
-  label(ctx, 'flow', `FREN FLOW  ${s.flowLabel}`, 800, 14 * u, GOLD, 'left', flowX, flowY + 12 * u, u);
+  label(ctx, 'flow', flowW < 168*u ? 'FLOW' : 'FLOW  ' + s.flowLabel, 800, 14 * u, GOLD, 'left', flowX, flowY + 12 * u, u);
   label(ctx, 'flow-x', `x${s.flowMultiplier.toFixed(2)}`, 800, 14 * u, '#ffffff', 'right', flowX + flowW, flowY + 12 * u, u);
   pill(ctx, flowX, flowY + 19 * u, flowW, flowH, PANEL);
   const fillW = Math.max(0, (flowW - 4 * u) * Math.min(100, Math.max(0, s.flowValue)) / 100);
@@ -471,11 +480,17 @@ export function drawHud(ctx: CanvasRenderingContext2D, w: number, h: number, s: 
   if (s.rivalGapM !== null) {
     const gap = Math.round(Math.abs(s.rivalGapM));
     liveOutlined( // live for the same reason as the score: it counts down the metres
-      ctx, s.rivalGapM >= 0 ? `FREN  ▲ ${gap}m` : `YOU  ▲ ${gap}m`, `800 ${14 * u}px ${FACE}`,
+      ctx, s.rivalGapM >= 0 ? `${s.rivalName?.toUpperCase() ?? 'FREN'}  ▲ ${gap}m` : `YOU  ▲ ${gap}m`, `800 ${14 * u}px ${FACE}`,
       s.rivalGapM >= 0 ? '#ff9b9b' : MINT, outlineWidth(14 * u, u), 'left', flowX, flowY + 54 * u,
     );
     // Baked opaque and faded at blit time: the same 72% white, with a clean outline.
-    label(ctx, 'showdown', 'SHOWDOWN  12.6 KM', 700, 11 * u, '#ffffff', 'left', flowX, flowY + 70 * u, u, 0.72);
+    label(ctx, 'showdown', `${s.rivalName?.toUpperCase() ?? 'FREN'}  /  ${((s.rivalFinish ?? 12600)/1000).toFixed(1)} KM`, 700, 11 * u, '#ffffff', 'left', flowX, flowY + 70 * u, u, 0.72);
+  }
+
+  const ghostHeight = s.ghostGap === undefined ? 0 : 20;
+  if (s.ghostGap !== undefined) {
+    liveOutlined(ctx, `GHOST  ${s.ghostGap >= 0 ? '+' : '−'}${Math.round(Math.abs(s.ghostGap))}m`,
+      `800 ${13*u}px ${FACE}`, MINT, outlineWidth(13*u,u),'left',flowX,flowY+(s.rivalGapM === null ? 54 : 87)*u);
   }
 
   // --- speed + gear (bottom-right) ---
@@ -502,11 +517,13 @@ export function drawHud(ctx: CanvasRenderingContext2D, w: number, h: number, s: 
   // toward red as you approach the angle that spins it — the rider can see the
   // bet growing and the risk growing in the same glance, which is the entire
   // decision the powerslide asks them to make.
+  // On a portrait screen the space between the two instruments is the bike.
+  const driftY = h - bottomInset - (w < 600 * u ? 143 : 56) * u;
   if (s.drifting && s.driftPoints > 0) {
     const dW = 220 * u;
     const dH = 30 * u;
     const dX = (w - dW) / 2;
-    const dY = h - bottomInset - dH - 26 * u;
+    const dY = driftY;
     pill(ctx, dX, dY, dW, dH, PANEL);
     const fill = Math.min(1, s.driftSlip);
     const hot = fill > 0.8; // about to let go
@@ -525,6 +542,13 @@ export function drawHud(ctx: CanvasRenderingContext2D, w: number, h: number, s: 
   const lvWidth = label(ctx, 'lv', `LV ${s.level}/${s.levels}`, 800, 15 * u, GOLD, 'left', 24 * u, markerY, u);
   const regionWidth = label(ctx, 'region', s.region, 700, 15 * u, MINT, 'left', 24 * u + lvWidth + 12 * u, markerY, u);
 
+  const goalVisible = !!s.goal && (h > 520*u || !s.rivalIntro);
+  if (goalVisible) {
+    const flower = s.level === 1 ? s.rose : null;
+    if (flower) ctx.drawImage(flower.canvas, 21*u, markerY-48*u, 27*u, 35*u);
+    label(ctx, 'goal', s.goal!, 800, 14 * u, GOLD, 'left', (flower ? 52 : 24)*u, markerY - 20*u, u);
+  }
+
   // --- distance (bottom-left) ---
   const distanceY = h - bottomInset - spH - 20 * u;
   pill(ctx, 20 * u, distanceY, 160 * u, spH, PANEL);
@@ -540,7 +564,7 @@ export function drawHud(ctx: CanvasRenderingContext2D, w: number, h: number, s: 
   if (s.shield) {
     const shW = 118 * u;
     const shH = 34 * u;
-    const shY = (s.rivalGapM !== null ? 103 : 62) * u;
+    const shY = ((s.rivalGapM !== null ? 103 : 62) + ghostHeight) * u;
     pill(ctx, 20 * u, shY, shW, shH, PANEL);
     // mini shield glyph
     const gx = 38 * u;
@@ -562,37 +586,56 @@ export function drawHud(ctx: CanvasRenderingContext2D, w: number, h: number, s: 
   }
 
   // Rival introduction/result cards are authored beats, not ordinary popups.
-  if (s.rivalIntro > 0 || (s.rivalResult && s.rivalResultTime > 0)) {
-    const result = s.rivalResult && s.rivalResultTime > 0 ? s.rivalResult : null;
+  if (s.rivalIntro > 0) {
     const card = rivalCardRect(w, h, u, options.keepOut);
     const cardY = card.y;
-    pill(ctx, card.x, card.y, card.w, card.h, 'rgba(5,16,26,0.86)');
+    const fade = Math.min(1, s.rivalIntro * 5);
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.translate(0,-(1-fade) * u * 12);
+    // A cut-corner timing board, keyed to the colours of the garage.
+    ctx.beginPath();
+    ctx.moveTo(card.x + 18*u, card.y);
+    ctx.lineTo(card.x + card.w, card.y);
+    ctx.lineTo(card.x + card.w - 18*u, card.y + card.h);
+    ctx.lineTo(card.x, card.y + card.h);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(5,24,37,.93)';
+    ctx.fill();
+    ctx.fillStyle = MINT;
+    ctx.fillRect(card.x + 18*u, card.y, card.w - 18*u, 3*u);
+    // Carry the striped gate into the split for a couple of seconds after
+    // riding through it. Leave the second line wide enough for the cup.
+    const gateW = s.gate && card.w > 435*u ? 88*u : 0;
+    if (s.gate && gateW) ctx.drawImage(s.gate.canvas, card.x+30*u, card.y+19*u, gateW, gateW*s.gate.h/s.gate.w);
+    const inkX = w/2 + gateW*.56;
+    const inkW = card.w - 42*u - gateW*1.12;
     ctx.textAlign = 'center';
-    ctx.font = `900 ${25 * u}px 'Trebuchet MS', sans-serif`;
-    ctx.fillStyle = result ? (result.won ? GOLD : '#ff8a8a') : GOLD;
-    ctx.fillText(
-      result ? (result.won ? 'FREN RIVAL BEATEN!' : 'THE FREN TAKES IT!') : 'FREN RIVAL TOUR',
-      w / 2,
-      cardY + 34 * u,
-    );
-    ctx.font = `800 ${15 * u}px 'Trebuchet MS', sans-serif`;
+    ctx.font = `italic 900 ${24 * u}px ${FACE}`;
+    ctx.fillStyle = GOLD;
+    ctx.fillText(s.checkpoint || 'GRAND TOUR  /  DUEL 1 OF 5', inkX, cardY + 34*u, inkW);
+    ctx.font = `800 ${15 * u}px ${FACE}`;
     ctx.fillStyle = '#ffffff';
-    const detail = result
-      ? result.won
-        ? `YOU WIN BY ${result.deltaS.toFixed(1)}s  ·  +3,000`
-        : `FREN WINS BY ${result.deltaS.toFixed(1)}s  ·  GRAND TOUR CONTINUES`
-      : 'BEAT THE RED-HELMET RIDER TO 12.6 KM';
-    ctx.fillText(detail, w / 2, cardY + 61 * u);
+    ctx.fillText(s.checkpointDetail || 'BEAT THE RED HELMET TO 12.6 KM', inkX, cardY + 60*u, inkW);
+    ctx.restore();
   }
 
-  // rose streak flag
-  if (s.roseStreak > 1) {
-    label(ctx, 'rose', `ROSE x${s.roseStreak}`, 800, 16 * u, ROSE, 'center', w / 2, 118 * u, u);
+  // The opening bloom is the very same cutout as on the road. Keep
+  // it beside the boost countdown, out of the rider's line of sight.
+  if (s.rose && s.turbo && s.turbo > 0) {
+    const left = w/2 - 66*u;
+    pill(ctx, left, 98*u, 132*u, 27*u, PANEL);
+    ctx.drawImage(s.rose.canvas, left+4*u, 91*u, 28*u, 36*u);
+    label(ctx, 'turbo', 'TURBO', 900, 14*u, '#fff3cf', 'center', w/2+11*u, 113*u, u);
+    ctx.fillStyle = ROSE;
+    ctx.fillRect(left+36*u,117*u,84*u*s.turbo,4*u);
+  } else if (s.roseStreak > 1) {
+    label(ctx, 'rose', `STREAK ×${s.roseStreak}`, 800, 16 * u, ROSE, 'center', w / 2, 118 * u, u);
   }
 
   // --- banner layout (before the popups, which keep out of it) ---
   const banner = s.banner && s.banner.life > 0 ? s.banner : null;
-  const cardUp = s.rivalIntro > 0 || (s.rivalResult && s.rivalResultTime > 0);
+  const cardUp = s.rivalIntro > 0;
   let bannerBox: BannerLayout | null = null;
   if (banner) {
     const avoid: Rect[] = [];
@@ -619,15 +662,15 @@ export function drawHud(ctx: CanvasRenderingContext2D, w: number, h: number, s: 
         // SCORE / HI
         { x0: w - 24 * u - 200 * u, y0: 6 * u, x1: w, y1: 96 * u },
         // FREN FLOW + showdown gap + HODL shield badge
-        { x0: 0, y0: 6 * u, x1: flowX + flowW + 40 * u, y1: (s.shield ? (s.rivalGapM !== null ? 137 : 96) : (s.rivalGapM !== null ? 88 : 62)) * u },
+        { x0: 0, y0: 6 * u, x1: flowX + flowW + 40 * u, y1: (ghostHeight + (s.shield ? (s.rivalGapM !== null ? 137 : 96) : (s.rivalGapM !== null ? 88 : 62))) * u },
         // level / region marker + distance pill
-        { x0: 0, y0: markerY - 17 * u, x1: Math.max(180 * u, 24 * u + lvWidth + 12 * u + regionWidth) + m, y1: h },
+        { x0: 0, y0: markerY - (goalVisible ? 37 : 17) * u, x1: Math.max(180 * u, 24 * u + lvWidth + 12 * u + regionWidth) + m, y1: h },
         // speed pill
         { x0: spX - m, y0: spY - m, x1: w, y1: h },
         // drift meter (reserved even when not drifting)
-        { x0: (w - 220 * u) / 2 - m, y0: h - bottomInset - 30 * u - 26 * u - m, x1: (w + 220 * u) / 2 + m, y1: h },
+        { x0: (w - 220 * u) / 2 - m, y0: driftY - m, x1: (w + 220 * u) / 2 + m, y1: h },
       ];
-      if (s.rivalIntro > 0 || (s.rivalResult && s.rivalResultTime > 0)) {
+      if (s.rivalIntro > 0) {
         const card = rivalCardRect(w, h, u, options.keepOut);
         zones.push({ x0: card.x - m, y0: card.y - m, x1: card.x + card.w + m, y1: card.y + card.h + m });
       }
