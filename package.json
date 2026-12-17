@@ -37,6 +37,6 @@
   "license": "MIT",
   "dependencies": {
     "@forgesworn/joystick-protocol": "file:vendor/joystick/joystick-protocol-0.4.2-613408c2b830.tgz",
-    "@forgesworn/qr": "^0.1.0"
+    "@forgesworn/qr": "0.3.20"
   }
 }
